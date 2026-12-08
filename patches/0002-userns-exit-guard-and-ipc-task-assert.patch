@@ -1,0 +1,49 @@
+From: M1 anti-brick work <m1@localhost>
+Subject: [PATCH 2/3] userns: keep the slab cache when namespaces outlive the module
+
+ds_userns_core_exit() destroyed user_ns_cachep unconditionally.  When a user
+namespace created by the module is still referenced at module exit, every
+later put_user_ns() walks a freed cache: a use-after-free that surfaces as a
+slab corruption panic minutes later, i.e. exactly the black-brick scenario the
+M1 work is meant to remove.  Skip the destroy and leak the cache instead.
+
+While here, assert the invariant ds_ipc_task_install() relies on: task state is
+keyed by, and released from, the calling task's exit path.
+
+--- a/Droidspaces-LKM/src/userns/user_namespace.c
++++ b/Droidspaces-LKM/src/userns/user_namespace.c
+@@ -1466,7 +1466,18 @@
+ 
+ void ds_userns_core_exit(void)
+ {
++	int live = atomic_read(&live_namespaces);
++
+ 	destroy_workqueue(userns_workqueue);
+-	WARN_ON(atomic_read(&live_namespaces));
++	/* A namespace that outlived the module still holds a pointer to this
++	 * cache.  Destroying it here turns every later put_user_ns() into a
++	 * use-after-free, so leak the cache instead and let the last reference
++	 * release it.  The module is pinned until reboot in that case anyway.
++	 */
++	if (live) {
++		pr_warn("ds_userns: %d user namespace(s) still live; keeping the slab cache to avoid a use-after-free\n",
++			live);
++		return;
++	}
+ 	kmem_cache_destroy(user_ns_cachep);
+ }
+--- a/Droidspaces-LKM/src/port618/ipc-task.c
++++ b/Droidspaces-LKM/src/port618/ipc-task.c
+@@ -30,6 +30,12 @@
+ void ds_ipc_task_install(struct ds_ipc_task *state, struct task_struct *task)
+ {
+ 	unsigned long flags;
++
++	/* Task state is keyed by the calling task and released from its exit
++	 * path.  Installing another task's state would leave the hash entry
++	 * behind after that task is gone, so the invariant is asserted here.
++	 */
++	WARN_ON_ONCE(task != current);
+ 	state->task = task;
+ 	INIT_LIST_HEAD(&state->shm_clist);
+ 	spin_lock_irqsave(&task_states_lock, flags);

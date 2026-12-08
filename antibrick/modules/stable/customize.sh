@@ -1,0 +1,60 @@
+#!/system/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Installer for the stable anti-brick module.
+#
+# The installer verifies everything it can and then stops.  It never loads a
+# kernel module: the first load happens in service.sh after boot_completed,
+# behind the crash sentinel.  That is the whole point of the anti-brick build.
+
+[ "$KSU" = true ] || abort '! 请在 KernelSU 管理器中安装。'
+
+MODDIR=$MODPATH
+. "$MODDIR/common.sh"
+
+case "$(uname -r)" in
+6.18.21-android17-5-g284297031c53-abogki553682993-4k | \
+    6.18.21-android17-5-g1d099fcb35e0-abogki538445360-4k) ;;
+*) abort '! 内核版本不在支持列表中，未安装。' ;;
+esac
+
+check_hash() {
+    actual=$(ds_sha256 "$MODPATH/$1")
+    [ "$actual" = "$2" ] || abort "! $1 校验失败。"
+}
+check_hash kernel/droid_lkm.ko 8e5a30b122975e8eb751253cafd0b06bb31fc7a932bb305b5f4461b61164ea6e
+check_hash kernel/ds_ip6table_nat.ko bce12832bdad01c20443b924527de71673a4606d935e512b36dbe1f20b120279
+check_hash kernel/ds_devtmpfs.ko db51aec1d59e26d6b0850d70e063282c7089abaeecbef955782a0ea071f00e13
+check_hash kernel/ds_macvlan.ko f9c81d48e75168c27660f786228af8f0f92ae0a29e7425e75d2f796659f606cb
+
+# KernelSU's busybox unzip does not restore the exec bit stored in the archive,
+# so the payload arrives as 0644.  Make it executable before probing it;
+# set_perm below still applies the final ownership and mode.
+chmod 0755 "$MODPATH/bin/ds-preflight" 2>/dev/null
+[ -x "$MODPATH/bin/ds-preflight" ] || abort '! 缺少 ds-preflight。'
+
+set_perm_recursive "$MODPATH" 0 0 0755 0644
+set_perm "$MODPATH/bin/ds-preflight" 0 0 0755
+set_perm "$MODPATH/customize.sh" 0 0 0755
+set_perm "$MODPATH/post-fs-data.sh" 0 0 0755
+set_perm "$MODPATH/service.sh" 0 0 0755
+set_perm "$MODPATH/uninstall.sh" 0 0 0755
+set_perm "$MODPATH/common.sh" 0 0 0755
+
+ui_print '- 作者：ayya7128 & PECABOO'
+ui_print "- 内核检查通过：$(uname -r)"
+ui_print '- 正在执行安装前预检（不会加载任何内核模块）……'
+if "$MODPATH/bin/ds-preflight" --root "${DS_ROOT:-}" --no-symbol-check \
+    --payload "$MODPATH/kernel/droid_lkm.ko" \
+    --payload-sha256 8e5a30b122975e8eb751253cafd0b06bb31fc7a932bb305b5f4461b61164ea6e \
+    >"$MODPATH/preflight.log" 2>&1; then
+    ui_print '- 预检通过：8 道闸门全部放行。'
+else
+    preflight_rc=$?
+    ui_print "! 预检未通过（退出码 $preflight_rc），详见模块目录 preflight.log。"
+    ui_print '! 为避免黑砖，安装已中止；请先修复预检报告的问题。'
+    abort '! ds-preflight 拒绝安装。'
+fi
+ui_print '- 本次安装不会立即加载；开机 boot_completed 之后由 service.sh 加载。'
+ui_print '- 若加载过程中断，下次开机 post-fs-data 会自动熔断并禁用本模块。'
+ui_print '- 恢复方式：root shell 执行 ds-guard reset（增强档提供）或删除模块目录下的 disable。'

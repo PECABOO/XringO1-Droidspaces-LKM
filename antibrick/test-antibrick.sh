@@ -1,0 +1,674 @@
+#!/bin/bash
+# PC-side end-to-end simulation of the anti-brick boot flow.
+#
+# The whole module is replayed against a mock device tree: no real /proc, /sys
+# or /data is touched, no kernel module is loaded, and the device is never restarted.
+# The sequence is the one that matters for brick safety:
+#
+#   1. normal boot            -> sentinel armed then confirmed, payloads load
+#   2. crash during load      -> armed_seq > ok_seq, nothing confirmed
+#   3. next post-fs-data      -> breaker trips, disable file created
+#   4. ds-guard reset         -> disable removed, counters cleared
+#   5. soft restart           -> payload already resident, idempotent skip
+#   6. userns L0 preflight    -> activate=0 load then immediate unload
+#   7. userns L1 activation   -> five payloads, status.txt refreshed, no stub
+#
+# SPDX-License-Identifier: GPL-2.0-only
+set -u
+
+HERE=$(cd -- "$(dirname -- "$0")" && pwd)
+ROOT=$HERE
+HOST_PREFLIGHT=$ROOT/ds-preflight/build/ds-preflight-host
+mkdir -p "$ROOT/.work"
+WORK=$(mktemp -d "$ROOT/.work/antibrick.XXXXXX") || exit 1
+trap 'rm -rf "$WORK"' EXIT
+
+PASS=0
+FAIL=0
+CASE=
+
+ok() { PASS=$((PASS + 1)); }
+bad() {
+    FAIL=$((FAIL + 1))
+    printf 'FAIL [%s] %s\n' "$CASE" "$*" >&2
+}
+check() {
+    local desc=$1
+    shift
+    if "$@"; then ok; else bad "$desc"; fi
+}
+expect_eq() {
+    if [ "$1" = "$2" ]; then ok; else bad "got '$1', want '$2'"; fi
+}
+
+[ -x "$HOST_PREFLIGHT" ] || {
+    echo "missing $HOST_PREFLIGHT (run make -C ds-preflight host)" >&2
+    exit 1
+}
+
+# ---------------------------------------------------------------------------
+# Mock device tree
+# ---------------------------------------------------------------------------
+MOCK=$WORK/root
+REL=6.18.21-android17-5-g284297031c53-abogki553682993-4k
+
+new_mock() {
+    rm -rf "$MOCK"
+    mkdir -p "$MOCK/proc/sys/kernel" "$MOCK/proc/self/ns" "$MOCK/sys/kernel/btf" \
+        "$MOCK/sys/fs/selinux" "$MOCK/sys/module" "$MOCK/dev" "$MOCK/data/adb" \
+        "$MOCK/data/adb/modules/xring_o1_droidspaces" "$MOCK/bin" "$MOCK/data/local"
+    printf '%s\n' "$REL" >"$MOCK/proc/sys/kernel/osrelease"
+    printf 'mock-btf\n' >"$MOCK/sys/kernel/btf/vmlinux"
+    printf '1\n' >"$MOCK/sys/fs/selinux/enforce"
+    printf '0\n' >"$MOCK/proc/sys/kernel/panic_on_warn"
+    printf '0\n' >"$MOCK/proc/sys/kernel/panic_on_oops"
+    : >"$MOCK/proc/modules"
+    ln -sf 'pid:[4026531836]' "$MOCK/proc/self/ns/pid"
+    printf '1\n' >"$MOCK/dev/.ds_boot_completed"
+    awk '{ printf "ffff8000%08x T %s\n", NR, $3 }' \
+        "$ROOT/ds-preflight/src/import-symbols.txt" >"$MOCK/proc/kallsyms"
+
+    # Fake KernelSU loader: records the module exactly like the real one does.
+    cat >"$MOCK/data/adb/ksud" <<'KSUD'
+#!/bin/sh
+if [ "$1" = "module" ]; then
+    exit 0
+fi
+if [ "$1" != "insmod" ]; then
+    exit 0
+fi
+if [ "${DS_FAKE_KSUD_FAIL:-0}" = 1 ]; then
+    exit 1
+fi
+ko=$2
+name=$(basename "$ko" .ko)
+# The loader uses the module's internal name, not the file name.
+case "$name" in
+droidspaces-ns-o1-fuse-pidref-v35-current) name=droidspaces_ns ;;
+ds_xt_addrtype-kallrecon-g284-diag) name=ds_xt_addrtype ;;
+esac
+printf '%s 1234 0 - Live 0x0\n' "$name" >>"$DS_MOCK_ROOT/proc/modules"
+mkdir -p "$DS_MOCK_ROOT/sys/module/$name"
+exit 0
+KSUD
+    chmod +x "$MOCK/data/adb/ksud"
+
+    cat >"$MOCK/bin/rmmod" <<'RMMOD'
+#!/bin/sh
+name=$1
+grep -v "^$name " "$DS_MOCK_ROOT/proc/modules" >"$DS_MOCK_ROOT/proc/modules.new" 2>/dev/null
+mv "$DS_MOCK_ROOT/proc/modules.new" "$DS_MOCK_ROOT/proc/modules"
+rmdir "$DS_MOCK_ROOT/sys/module/$name" 2>/dev/null
+exit 0
+RMMOD
+    chmod +x "$MOCK/bin/rmmod"
+
+    cat >"$MOCK/bin/dmesg" <<'DMESG'
+#!/bin/sh
+cat "$DS_MOCK_ROOT/dmesg.txt" 2>/dev/null
+exit 0
+DMESG
+    chmod +x "$MOCK/bin/dmesg"
+    : >"$MOCK/dmesg.txt"
+
+    # Fake Droidspaces CLI: only `check` is exercised by action.sh.  Two hits
+    # and one miss so the summary arithmetic is actually tested.
+    mkdir -p "$MOCK/data/local/Droidspaces/bin"
+    cat >"$MOCK/data/local/Droidspaces/bin/droidspaces" <<'DSCLI'
+#!/bin/sh
+case "$1" in
+check)
+    printf '  [✓] Root privileges\n'
+    printf '  [✓] PID namespace\n'
+    printf '  [✗] Macvlan support\n'
+    printf '  [✓] All required features found!\n'
+    ;;
+-n)
+    # Never execute anything for real in the PC simulation: the "run inside
+    # the container" path is exercised on the device, not here.
+    exit 1
+    ;;
+esac
+exit 0
+DSCLI
+    chmod +x "$MOCK/data/local/Droidspaces/bin/droidspaces"
+}
+
+# stage_module <stable|userns>: copy the module into the mock and swap in the
+# host build of ds-preflight so the arm64 binary is never executed here.
+stage_module() {
+    local which=$1
+    MOD=$WORK/mod-$which
+    rm -rf "$MOD"
+    cp -a "$ROOT/modules/$which" "$MOD"
+    cp "$HOST_PREFLIGHT" "$MOD/bin/ds-preflight"
+    chmod +x "$MOD/bin/ds-preflight"
+    # Pin the mock BTF digest so gate 2 exercises the real comparison path
+    # instead of the built-in digest of the accepted g284 device.
+    mkdir -p "$MOD/etc"
+    {
+        printf 'btf_sha256.%s=%s\n' "$REL" "$(sha256sum "$MOCK/sys/kernel/btf/vmlinux" | awk '{print $1}')"
+        printf 'data_dir=/data\nmin_free_mib=64\npidns_init_inode=4026531836\n'
+    } >"$MOD/etc/preflight.conf"
+}
+
+run_script() { # run_script <script> [args...]
+    local script=$1
+    shift
+    DS_ROOT=$MOCK \
+        DS_GUARD_DIR=$MOCK/data/adb/ds_guard \
+        DS_STATE_DIR=$MOCK/dev/.xring_o1_droidspaces \
+        DS_KSUD=$MOCK/data/adb/ksud \
+        DS_BOOT_TIMEOUT=5 \
+        DS_LOAD_GRACE=0 \
+        DS_WATCH_SECONDS=0 \
+        DS_MOCK_ROOT=$MOCK \
+        DS_ALLOW_NONROOT=1 \
+        PATH="$MOCK/bin:$PATH" \
+        sh "$script" "$@"
+}
+
+seq_of() { cat "$MOCK/data/adb/ds_guard/$1" 2>/dev/null || echo missing; }
+
+# ---------------------------------------------------------------------------
+# 1. normal boot
+# ---------------------------------------------------------------------------
+CASE=normal-boot
+new_mock
+stage_module stable
+run_script "$MOD/post-fs-data.sh" >"$WORK/1.out" 2>&1
+expect_eq "$?" 0
+check "disable must not exist after a clean post-fs-data" test ! -f "$MOD/disable"
+run_script "$MOD/service.sh" >"$WORK/2.out" 2>&1
+rc=$?
+expect_eq "$rc" 0
+expect_eq "$(seq_of armed_seq)" 1
+expect_eq "$(seq_of ok_seq)" 1
+check "droid_lkm resident" grep -q '^droid_lkm ' "$MOCK/proc/modules"
+check "ds_macvlan resident" grep -q '^ds_macvlan ' "$MOCK/proc/modules"
+check "no disable file" test ! -f "$MOD/disable"
+
+# ---------------------------------------------------------------------------
+# 2. crash during the load: armed but never confirmed
+# ---------------------------------------------------------------------------
+CASE=crash-during-load
+new_mock
+stage_module stable
+DS_FAKE_KSUD_FAIL=1 run_script "$MOD/service.sh" >"$WORK/3.out" 2>&1
+rc=$?
+check "loader failure must be reported" test "$rc" -ne 0
+expect_eq "$(seq_of armed_seq)" 1
+expect_eq "$(seq_of ok_seq)" 0
+check "sentinel is armed and unconfirmed" test "$(seq_of armed_seq)" -gt "$(seq_of ok_seq)"
+check "no disable yet (service cannot decide)" test ! -f "$MOD/disable"
+
+# ---------------------------------------------------------------------------
+# 3. next boot: post-fs-data trips the breaker
+# ---------------------------------------------------------------------------
+CASE=breaker-trips
+run_script "$MOD/post-fs-data.sh" >"$WORK/4.out" 2>&1
+expect_eq "$?" 0
+check "disable file created" test -f "$MOD/disable"
+check "breaker.log written" test -s "$MOCK/data/adb/ds_guard/breaker.log"
+check "breaker.log names the counters" grep -q 'armed_seq=1 ok_seq=0' \
+    "$MOCK/data/adb/ds_guard/breaker.log"
+check "status mentions breaker" grep -q '熔断' "$MOD/status.txt"
+
+CASE=breaker-blocks-service
+run_script "$MOD/service.sh" >"$WORK/5.out" 2>&1
+expect_eq "$?" 0
+expect_eq "$(seq_of armed_seq)" 1
+check "nothing was loaded while disabled" test ! -s "$MOCK/proc/modules"
+
+# ---------------------------------------------------------------------------
+# 4. ds-guard reset restores the install
+# ---------------------------------------------------------------------------
+CASE=guard-status
+run_script "$MOD/bin/ds-guard" status >"$WORK/6.out" 2>&1
+expect_eq "$?" 0
+check "status shows disable present" grep -q 'disable:   present' "$WORK/6.out"
+check "status shows armed_seq" grep -q 'armed_seq: 1' "$WORK/6.out"
+
+CASE=guard-reset
+run_script "$MOD/bin/ds-guard" reset >"$WORK/7.out" 2>&1
+expect_eq "$?" 0
+check "disable removed" test ! -f "$MOD/disable"
+check "breaker.log removed" test ! -f "$MOCK/data/adb/ds_guard/breaker.log"
+expect_eq "$(seq_of armed_seq)" 0
+expect_eq "$(seq_of ok_seq)" 0
+
+CASE=guard-usage
+run_script "$MOD/bin/ds-guard" nonsense >"$WORK/8.out" 2>&1
+expect_eq "$?" 2
+
+# ---------------------------------------------------------------------------
+# 5. recovery boot, then a soft restart with the payload already resident
+# ---------------------------------------------------------------------------
+CASE=recovery-boot
+new_mock
+stage_module stable
+run_script "$MOD/service.sh" >"$WORK/9.out" 2>&1
+expect_eq "$?" 0
+expect_eq "$(seq_of ok_seq)" 1
+
+CASE=soft-restart-idempotent
+mkdir -p "$MOCK/sys/module/droid_lkm"
+: >"$MOCK/proc/modules"
+run_script "$MOD/service.sh" >"$WORK/10.out" 2>&1
+expect_eq "$?" 0
+check "idempotent skip logged" grep -q 'idempotent skip' "$MOD/load.log"
+check "nothing reloaded" test ! -s "$MOCK/proc/modules"
+expect_eq "$(seq_of armed_seq)" 1
+expect_eq "$(seq_of ok_seq)" 1
+
+# ---------------------------------------------------------------------------
+# 6. USER_NS tier: L0 preflight loads with activate=0 and unloads at once
+# ---------------------------------------------------------------------------
+CASE=userns-l0-preflight
+new_mock
+stage_module userns
+run_script "$MOD/service.sh" >"$WORK/11.out" 2>&1
+expect_eq "$?" 0
+check "L0 load used activate=0" grep -q 'activate=0 userns_device_test=1' "$MOD/load.log"
+check "payload unloaded again" test ! -s "$MOCK/proc/modules"
+expect_eq "$(seq_of armed_seq)" 1
+expect_eq "$(seq_of ok_seq)" 1
+
+CASE=userns-mode-off
+printf 'off\n' >"$MOD/mode"
+run_script "$MOD/service.sh" >"$WORK/12.out" 2>&1
+expect_eq "$?" 0
+check "mode=off skips everything" grep -q 'mode=off' "$MOD/load.log"
+
+CASE=userns-on-requires-stable-disabled
+new_mock
+stage_module userns
+run_script "$MOD/bin/ds-userns-on" >"$WORK/13.out" 2>&1
+rc=$?
+check "refuses when the stable module is installed and enabled" test "$rc" -ne 0
+check "explains the single backend rule" grep -q 'installed and enabled' "$WORK/13.out"
+
+CASE=userns-on-allows-absent-stable
+new_mock
+stage_module userns
+rm -rf "$MOCK/data/adb/modules/xring_o1_droidspaces"
+run_script "$MOD/bin/ds-userns-on" >"$WORK/13b.out" 2>&1
+expect_eq "$?" 0
+check "activates with no stable module installed" grep -q '^droidspaces_ns ' "$MOCK/proc/modules"
+
+CASE=userns-on-activates-all-five
+new_mock
+stage_module userns
+printf 'disabled\n' >"$MOCK/data/adb/modules/xring_o1_droidspaces/disable"
+run_script "$MOD/bin/ds-userns-on" >"$WORK/14.out" 2>&1
+expect_eq "$?" 0
+for m in droidspaces_ns ds_xt_addrtype ds_ip6table_nat ds_devtmpfs ds_macvlan; do
+    check "$m resident" grep -q "^$m " "$MOCK/proc/modules"
+done
+check "activation used activate=1" grep -q 'activate=1 userns_device_test=1' "$MOD/load.log"
+check "devtmpfs loaded with watch_devices=1" grep -q 'ds_devtmpfs.ko watch_devices=1' "$MOD/load.log"
+expect_eq "$(seq_of armed_seq)" 1
+expect_eq "$(seq_of ok_seq)" 1
+
+CASE=userns-on-refreshes-status
+check "status.txt says activated" grep -q '\[已激活\]' "$MOD/status.txt"
+check "status.txt counts 5/5" grep -q '5/5' "$MOD/status.txt"
+check "status.txt no longer says preflight-only" bash -c "! grep -q '预检通过' '$MOD/status.txt'"
+check "status.txt marks devtmpfs permanent" grep -q 'permanent' "$MOD/status.txt"
+
+CASE=userns-on-load-order
+order=$(grep -oE 'kernel/[a-z0-9._-]+\.ko' "$MOD/load.log" | sed 's|kernel/||' | awk '!seen[$0]++' | tr '\n' ' ')
+expect_eq "$order" \
+    "droidspaces-ns-o1-fuse-pidref-v35-current.ko ds_xt_addrtype-kallrecon-g284-diag.ko ds_ip6table_nat.ko ds_devtmpfs.ko ds_macvlan.ko "
+
+CASE=userns-soft-restart-idempotent
+: >"$MOCK/proc/modules"
+mkdir -p "$MOCK/sys/module/droidspaces_ns"
+run_script "$MOD/service.sh" >"$WORK/15.out" 2>&1
+expect_eq "$?" 0
+check "idempotent skip logged" grep -q 'already resident, idempotent skip' "$MOD/load.log"
+check "nothing reloaded" test ! -s "$MOCK/proc/modules"
+check "status.txt stays activated after a soft restart" grep -q '\[已激活\]' "$MOD/status.txt"
+
+CASE=userns-sepolicy-boundary
+check "sepolicy.rule ships" test -f "$MOD/sepolicy.rule"
+check "no active allow rule by default" bash -c "! grep -qE '^[[:space:]]*allow ' '$MOD/sepolicy.rule'"
+check "opt-in rule is documented" grep -q 'allow shell self:user_namespace create' "$MOD/sepolicy.rule"
+
+CASE=userns-payload-set
+expect_eq "$(ls "$MOD/kernel"/*.ko | wc -l | tr -d ' ')" 5
+check "kernel/SHA256SUMS covers five payloads" test "$(grep -c . "$MOD/kernel/SHA256SUMS")" -eq 5
+
+# ---------------------------------------------------------------------------
+# 6b. action.sh: the KernelSU "运行" button, all three states
+# ---------------------------------------------------------------------------
+CASE=action-breaker-state
+new_mock
+stage_module userns
+mkdir -p "$MOCK/data/adb/ds_guard"
+printf '7\n' >"$MOCK/data/adb/ds_guard/armed_seq"
+printf '6\n' >"$MOCK/data/adb/ds_guard/ok_seq"
+printf 'TRIP at 2026-12-08 09:00:00 (breaker tripped)\narmed_seq=7 ok_seq=6\n' \
+    >"$MOCK/data/adb/ds_guard/breaker.log"
+: >"$MOD/disable"
+run_script "$MOD/action.sh" >"$WORK/16.out" 2>&1
+rc=$?
+check "action.sh exits non-zero while tripped" test "$rc" -ne 0
+check "action.sh says 已熔断" grep -q '已熔断' "$WORK/16.out"
+check "action.sh prints the counters" grep -q 'armed_seq=7  ok_seq=6' "$WORK/16.out"
+check "action.sh prints the breaker.log summary" grep -q 'TRIP at' "$WORK/16.out"
+check "action.sh prints the recovery command" grep -q 'ds-guard reset' "$WORK/16.out"
+check "action.sh loaded nothing while tripped" test ! -s "$MOCK/proc/modules"
+check "action.sh never called the loader" bash -c "! grep -q 'insmod' '$MOD/load.log' 2>/dev/null"
+
+CASE=action-manually-disabled
+new_mock
+stage_module userns
+mkdir -p "$MOCK/data/adb/ds_guard"
+printf '3\n' >"$MOCK/data/adb/ds_guard/armed_seq"
+printf '3\n' >"$MOCK/data/adb/ds_guard/ok_seq"
+: >"$MOD/disable"
+run_script "$MOD/action.sh" >"$WORK/16b.out" 2>&1
+rc=$?
+check "action.sh refuses a manually disabled module" test "$rc" -ne 0
+check "action.sh explains the manual disable" grep -q '已被禁用' "$WORK/16b.out"
+check "action.sh loaded nothing while disabled" test ! -s "$MOCK/proc/modules"
+
+CASE=action-inactive-activates
+new_mock
+stage_module userns
+rm -rf "$MOCK/data/adb/modules/xring_o1_droidspaces"
+run_script "$MOD/action.sh" >"$WORK/17.out" 2>&1
+expect_eq "$?" 0
+check "action.sh reports 未激活 first" grep -q '未激活' "$WORK/17.out"
+for m in droidspaces_ns ds_xt_addrtype ds_ip6table_nat ds_devtmpfs ds_macvlan; do
+    check "$m resident after action.sh" grep -q "^$m " "$MOCK/proc/modules"
+done
+check "action.sh printed the check summary" grep -q '2/3 通过' "$WORK/17.out"
+check "action.sh listed the missing feature" grep -q 'Macvlan support' "$WORK/17.out"
+check "status.txt says activated" grep -q '\[已激活\]' "$MOD/status.txt"
+
+CASE=action-active-state
+before_mods=$(wc -l <"$MOCK/proc/modules")
+before_insmod=$(grep -c 'insmod' "$MOD/load.log" 2>/dev/null || true)
+run_script "$MOD/action.sh" >"$WORK/18.out" 2>&1
+expect_eq "$?" 0
+check "action.sh reports 已激活" grep -q '已激活' "$WORK/18.out"
+check "action.sh prints 5/5 residency" grep -q '驻留：5/5' "$WORK/18.out"
+check "action.sh prints armed_seq/ok_seq" grep -q 'armed_seq=' "$WORK/18.out"
+check "action.sh prints status.txt" grep -q 'status.txt：\[已激活\]' "$WORK/18.out"
+expect_eq "$(wc -l <"$MOCK/proc/modules")" "$before_mods"
+expect_eq "$(grep -c 'insmod' "$MOD/load.log" 2>/dev/null || true)" "$before_insmod"
+
+# ---------------------------------------------------------------------------
+# 6c. ds-fix-container-systemd: idempotent apply and one-shot revert
+# ---------------------------------------------------------------------------
+CASE=ds-fix-container-systemd-apply
+new_mock
+stage_module userns
+CTR=$MOCK/mnt/Droidspaces/testctr
+mkdir -p "$CTR/usr/lib/systemd/system" "$CTR/etc/systemd/system"
+cat >"$CTR/usr/lib/systemd/system/alpha.service" <<'UNIT'
+[Service]
+RuntimeDirectory=alpha
+StateDirectory=alpha
+UNIT
+cat >"$CTR/usr/lib/systemd/system/beta.service" <<'UNIT'
+[Service]
+CacheDirectory=beta
+UNIT
+cat >"$CTR/usr/lib/systemd/system/gamma.service" <<'UNIT'
+[Service]
+ExecStart=/bin/true
+UNIT
+DS_MNT_ROOT=$MOCK/mnt run_script "$MOD/bin/ds-fix-container-systemd" testctr \
+    >"$WORK/19.out" 2>&1
+expect_eq "$?" 0
+DROP=99-ds-no-exec-directory-idmap.conf
+check "alpha drop-in written" test -f "$CTR/etc/systemd/system/alpha.service.d/$DROP"
+check "beta drop-in written" test -f "$CTR/etc/systemd/system/beta.service.d/$DROP"
+check "gamma (no exec dir) untouched" test ! -d "$CTR/etc/systemd/system/gamma.service.d"
+check "drop-in clears RuntimeDirectory=" grep -q '^RuntimeDirectory=$' \
+    "$CTR/etc/systemd/system/alpha.service.d/$DROP"
+check "drop-in clears StateDirectory=" grep -q '^StateDirectory=$' \
+    "$CTR/etc/systemd/system/alpha.service.d/$DROP"
+check "tmpfiles created" test -f "$CTR/etc/tmpfiles.d/droidspaces-exec-directories.conf"
+check "tmpfiles has /run/alpha" grep -q '^d /run/alpha 0755 root root -$' \
+    "$CTR/etc/tmpfiles.d/droidspaces-exec-directories.conf"
+check "tmpfiles has /var/lib/alpha" grep -q '^d /var/lib/alpha ' \
+    "$CTR/etc/tmpfiles.d/droidspaces-exec-directories.conf"
+check "tmpfiles has /var/cache/beta" grep -q '^d /var/cache/beta ' \
+    "$CTR/etc/tmpfiles.d/droidspaces-exec-directories.conf"
+check "reports two patched units" grep -q 'units patched: 2' "$WORK/19.out"
+check "reports three tmpfiles entries" grep -q 'tmpfiles entries: 3' "$WORK/19.out"
+
+CASE=ds-fix-container-systemd-idempotent
+sum_before=$(sha256sum "$CTR/etc/tmpfiles.d/droidspaces-exec-directories.conf" | awk '{print $1}')
+drops_before=$(find "$CTR/etc/systemd/system" -name "$DROP" | wc -l | tr -d ' ')
+DS_MNT_ROOT=$MOCK/mnt run_script "$MOD/bin/ds-fix-container-systemd" testctr \
+    >"$WORK/20.out" 2>&1
+expect_eq "$?" 0
+expect_eq "$(sha256sum "$CTR/etc/tmpfiles.d/droidspaces-exec-directories.conf" | awk '{print $1}')" \
+    "$sum_before"
+expect_eq "$(find "$CTR/etc/systemd/system" -name "$DROP" | wc -l | tr -d ' ')" "$drops_before"
+expect_eq "$drops_before" 2
+check "second run still reports two units" grep -q 'units patched: 2' "$WORK/20.out"
+
+CASE=ds-fix-container-systemd-revert
+DS_MNT_ROOT=$MOCK/mnt run_script "$MOD/bin/ds-fix-container-systemd" testctr --revert \
+    >"$WORK/21.out" 2>&1
+expect_eq "$?" 0
+check "alpha drop-in removed" test ! -f "$CTR/etc/systemd/system/alpha.service.d/$DROP"
+check "beta drop-in removed" test ! -f "$CTR/etc/systemd/system/beta.service.d/$DROP"
+check "empty .d directory removed" test ! -d "$CTR/etc/systemd/system/alpha.service.d"
+check "tmpfiles removed" test ! -f "$CTR/etc/tmpfiles.d/droidspaces-exec-directories.conf"
+check "revert reports two removals" grep -q 'removed 2 drop-in' "$WORK/21.out"
+check "unit files themselves are untouched" test -f "$CTR/usr/lib/systemd/system/alpha.service"
+DS_MNT_ROOT=$MOCK/mnt run_script "$MOD/bin/ds-fix-container-systemd" testctr --revert \
+    >"$WORK/21b.out" 2>&1
+expect_eq "$?" 0
+check "second revert reports zero removals" grep -q 'removed 0 drop-in' "$WORK/21b.out"
+
+CASE=ds-fix-container-systemd-usage
+run_script "$MOD/bin/ds-fix-container-systemd" >"$WORK/22.out" 2>&1
+expect_eq "$?" 2
+run_script "$MOD/bin/ds-fix-container-systemd" a b >"$WORK/23.out" 2>&1
+expect_eq "$?" 2
+run_script "$MOD/bin/ds-fix-container-systemd" nosuchctr >"$WORK/24.out" 2>&1
+expect_eq "$?" 1
+
+# ---------------------------------------------------------------------------
+# 7. static guarantees
+# ---------------------------------------------------------------------------
+CASE=no-restart-commands
+for f in "$ROOT"/modules/*/*.sh "$ROOT"/modules/*/bin/ds-guard \
+    "$ROOT"/modules/*/bin/ds-userns-on "$ROOT"/modules/*/bin/ds-fix-container-systemd; do
+    if grep -Eq '(^|[;&|[:space:]])(reboot|svc power reboot|setprop ctl\.restart)([[:space:]]|$)' "$f"; then
+        bad "restart command in $f"
+    else
+        ok
+    fi
+done
+
+CASE=post-fs-data-never-loads
+for f in "$ROOT"/modules/*/post-fs-data.sh; do
+    if grep -q 'insmod' "$f"; then bad "insmod in $f"; else ok; fi
+done
+
+CASE=archives-exist
+for z in "$ROOT"/dist/*.zip; do
+    [ -f "$z" ] && ok || bad "missing $z"
+done
+
+CASE=userns-archive-contents
+ZIP=$ROOT/dist/xring-o1-droidspaces-userns-v35-v1.2.5-antibrick.zip
+if [ -f "$ZIP" ]; then
+    ok
+    expect_eq "$(unzip -l "$ZIP" | grep -c 'kernel/.*\.ko')" 5
+    check "archive carries sepolicy.rule" unzip -l "$ZIP" | grep -q sepolicy.rule
+    check "archive carries no droid_lkm" bash -c "! unzip -l '$ZIP' | grep -q droid_lkm"
+    check "archive carries action.sh" unzip -l "$ZIP" | grep -q ' action.sh'
+    check "archive carries ds-fix-container-systemd" unzip -l "$ZIP" | grep -q 'ds-fix-container-systemd'
+    check "action.sh stored 0755" bash -c "unzip -Z '$ZIP' action.sh | grep -q '^-rwxr-xr-x'"
+    check "ds-fix-container-systemd stored 0755" bash -c \
+        "unzip -Z '$ZIP' bin/ds-fix-container-systemd | grep -q '^-rwxr-xr-x'"
+else
+    bad "missing $ZIP"
+fi
+
+CASE=privacy-scan
+if grep -rIl -e "/ho""me/h""u" -e "HA""ND""OFF" "$ROOT/modules" >/dev/null 2>&1; then
+    bad "host path or hand-off name leaked into modules/"
+else
+    ok
+fi
+
+# ---------------------------------------------------------------------------
+# 8. v1.2.5 formal release: rstat NULL guards, metadata, 0005 patch, archive syntax
+# ---------------------------------------------------------------------------
+V125_KO_HASH=1dd6bf866a973053dc7f8c4878de2d71b0365c4bfd336b5d516cedd6578a2934
+V125_ZIP=$ROOT/dist/xring-o1-droidspaces-userns-v35-v1.2.5-antibrick.zip
+V125_KO=$ROOT/modules/userns/kernel/droidspaces-ns-o1-fuse-pidref-v35-current.ko
+
+CASE=v125-payload-hash
+check "ns payload on disk carries the audited v1.2.5 digest" \
+    bash -c "sha256sum '$V125_KO' | grep -q '^$V125_KO_HASH'"
+check "kernel/SHA256SUMS pins the v1.2.5 digest" \
+    grep -q "$V125_KO_HASH" "$ROOT/modules/userns/kernel/SHA256SUMS"
+check "customize.sh verifies the v1.2.5 digest" \
+    grep -q "$V125_KO_HASH" "$ROOT/modules/userns/customize.sh"
+check "ds-userns-on USERNS_HASH is the v1.2.5 digest" \
+    grep -q "USERNS_HASH=$V125_KO_HASH" "$ROOT/modules/userns/bin/ds-userns-on"
+check "service.sh USERNS_HASH is the v1.2.5 digest" \
+    grep -q "USERNS_HASH=$V125_KO_HASH" "$ROOT/modules/userns/service.sh"
+check "no stale v1.2.2 digest left anywhere in modules/userns" \
+    bash -c "! grep -rq c0e72c08af50d72d0c86601e15fc1aa0d1615c45049d86e06c94844d9684fb30 '$ROOT/modules/userns'"
+check "no stale v1.2.4 digest left anywhere in modules/userns" \
+    bash -c "! grep -rq 0bcf981e6fac1851cc86543a4603e7fa493d6a5422571f11bf18472a2204b95d '$ROOT/modules/userns'"
+
+CASE=v125-legacy-zips-preserved
+V124_LEGACY=$ROOT/dist/xring-o1-droidspaces-userns-v35-v1.2.4-antibrick.zip
+check "v1.2.4 zip still present with its original digest" \
+    bash -c "sha256sum '$V124_LEGACY' | grep -q '^be546927d03984ccc2d582c4df1695024c78cb1c76d491ec1f207d633d873d51'"
+
+CASE=v125-module-metadata
+PROP=$ROOT/modules/userns/module.prop
+check "version=v1.2.5-antibrick" grep -q '^version=v1.2.5-antibrick$' "$PROP"
+check "module.prop documents the rstat NULL guards" grep -q 'css_rstat_flush' "$PROP"
+check "versionCode=1250" grep -q '^versionCode=1250$' "$PROP"
+
+CASE=v125-formal-zip
+if [ -f "$V125_ZIP" ]; then
+    ok
+    check "formal zip has a .sha256 sidecar" test -f "$V125_ZIP.sha256"
+    check ".sha256 sidecar matches the archive" \
+        bash -c "cd '$ROOT/dist' && sha256sum -c '$(basename "$V125_ZIP").sha256' >/dev/null"
+    WORK124=$(mktemp -d "$ROOT/.work/v125zip.XXXXXX")
+    unzip -q "$V125_ZIP" -d "$WORK124"
+    check "formal zip unzips standalone" test -f "$WORK124/module.prop"
+    check "formal zip carries the v1.2.5 digest in kernel/SHA256SUMS" \
+        grep -q "$V125_KO_HASH" "$WORK124/kernel/SHA256SUMS"
+    check "in-zip kernel/SHA256SUMS verifies 5/5" \
+        bash -c "cd '$WORK124/kernel' && sha256sum -c SHA256SUMS >/dev/null"
+    SYNFAIL=0
+    for f in "$WORK124"/*.sh "$WORK124"/bin/ds-guard "$WORK124"/bin/ds-userns-on \
+             "$WORK124"/bin/ds-fix-container-systemd; do
+        sh -n "$f" || SYNFAIL=1
+    done
+    check "every script in the formal zip passes sh -n" test "$SYNFAIL" -eq 0
+    check "formal zip carries no reboot/restart/pkill/killall" \
+        bash -c "! grep -rInE '(^|[;&|[:space:]])(reboot|svc power reboot|setprop ctl\\.(restart|boot)|pkill -f|killall)([[:space:]]|\$)' '$WORK124'"
+    rm -rf "$WORK124"
+else
+    bad "missing $V125_ZIP"
+fi
+
+CASE=v124-legacy-zips-preserved
+V122=$ROOT/dist/xring-o1-droidspaces-userns-v35-v1.2.2-antibrick.zip
+check "v1.2.2 zip still present with its original digest" \
+    bash -c "sha256sum '$V122' | grep -q '^ea274bf7eb410136dd1f62b25a32a547cba0b6b5f2bf3c727d4216735864be92'"
+check "stable v1.2.0 zip still present with its original digest" \
+    bash -c "sha256sum '$ROOT/dist/xring-o1-droidspaces-stable-v1.2.0-antibrick.zip' | grep -q '^3d5abc2a5d339bb307ce5e2fc438d4c35287e14f40989d509e45c5a988ba3e44'"
+
+CASE=v124-0004-patch
+P4=$ROOT/patches/0004-port618-typeid-aware-16b-adrp-stub.patch
+check "0004 patch exists" test -f "$P4"
+check "0004 header documents the typeid root cause" \
+    grep -q 'set_lookup' "$P4" && grep -q 'net_ns_get_ownership' "$P4"
+check "0004 header documents patch_limit = size - 4" \
+    grep -q 'sizeof(u32) ? size - sizeof(u32)' "$P4"
+# The pristine LKM source tree lives next to this repo; locate it without
+# hard-coding its name so this suite stays self-contained.
+PARENT=$(cd "$ROOT/.." && pwd)
+LKM_SRC=$(cd "$PARENT" && ls -d Droidspaces-O1-*-20261208/Droidspaces-LKM 2>/dev/null | head -1)
+check "pristine LKM source tree found next to the repo" test -n "$LKM_SRC"
+if [ -n "$LKM_SRC" ]; then
+    P4WORK=$(mktemp -d "$ROOT/.work/p4.XXXXXX")
+    mkdir -p "$P4WORK/src/port618"
+    cp "$PARENT/$LKM_SRC/src/port618/hooks.c" "$P4WORK/src/port618/hooks.c"
+    (cd "$P4WORK" && patch --dry-run -p1 -F0 < "$P4" >/dev/null 2>&1)
+    check "0004 patch dry-applies -p1 with zero fuzz (-F0)" test $? -eq 0
+    (cd "$P4WORK" && patch -p1 -F0 < "$P4" >/dev/null 2>&1)
+    check "0004 patch really applies -p1 with zero fuzz (-F0)" test $? -eq 0
+    check "patched hooks.c carries patch_limit()" \
+        grep -q 'static unsigned long patch_limit' "$P4WORK/src/port618/hooks.c"
+    check "patched hooks.c carries build_adrp_stub()" \
+        grep -q 'static int build_adrp_stub' "$P4WORK/src/port618/hooks.c"
+    check "patched hooks.c keeps the neighbour typeid intact by design" \
+        grep -q "size > sizeof(u32) ? size - sizeof(u32) : 0" "$P4WORK/src/port618/hooks.c"
+    rm -rf "$P4WORK"
+fi
+
+CASE=v125-0005-patch
+P5=$ROOT/patches/0005-userns-rstat-null-guard.patch
+check "0005 patch exists" test -f "$P5"
+check "0005 header documents the NULL+0x20 root cause" \
+    grep -q 'ldr x10, \[x12, #0x20\]' "$P5"
+check "0005 header documents both unguarded call sites" \
+    grep -q 'css_rstat_updated_list' "$P5" && grep -q '__css_process_update_tree' "$P5"
+check "0005 header documents the CSS_RELEASED release-path exception" \
+    grep -q 'css_release_work_fn() sets CSS_RELEASED \*before\*' "$P5"
+if [ -n "$LKM_SRC" ]; then
+    P5WORK=$(mktemp -d "$ROOT/.work/p5.XXXXXX")
+    mkdir -p "$P5WORK/src/port618" "$P5WORK/src/userns"
+    cp "$PARENT/$LKM_SRC/src/port618/hooks.c" "$P5WORK/src/port618/hooks.c"
+    cp "$PARENT/$LKM_SRC/src/userns/live.h" "$P5WORK/src/userns/live.h"
+    cp "$PARENT/$LKM_SRC/src/userns/live-cgroup.c" "$P5WORK/src/userns/live-cgroup.c"
+    cp "$PARENT/$LKM_SRC/Makefile" "$P5WORK/Makefile"
+    (cd "$P5WORK" && patch --dry-run -p1 -F0 < "$P5" >/dev/null 2>&1)
+    check "0005 patch dry-applies -p1 with zero fuzz (-F0)" test $? -eq 0
+    (cd "$P5WORK" && patch -p1 -F0 < "$P5" >/dev/null 2>&1)
+    check "0005 patch really applies -p1 with zero fuzz (-F0)" test $? -eq 0
+    check "patched hooks.c hooks css_rstat_flush and css_rstat_updated" \
+        grep -q 'HOOK("css_rstat_flush", ds_css_rstat_flush)' "$P5WORK/src/port618/hooks.c" && \
+        grep -q 'HOOK("css_rstat_updated", ds_css_rstat_updated)' "$P5WORK/src/port618/hooks.c"
+    check "patched live-cgroup.c removes the tree before put_css_set" \
+        bash -c "grep -q 'ns_tree_remove(ns);' '$P5WORK/src/userns/live-cgroup.c' && \
+                 sed -n '/void ds_userns_free_cgroup_ns/,/^}/p' '$P5WORK/src/userns/live-cgroup.c' | \
+                 grep -q 'ns_tree_remove(ns);' "
+    check "patched live-rstat.c carries the walk NULL guard (candidate A)" \
+        grep -q 'updated_children_null_link' "$P5WORK/src/userns/live-rstat.c"
+    check "patched live-rstat.c carries the backlog owner NULL guard (candidate B)" \
+        grep -q 'backlog_owner_null' "$P5WORK/src/userns/live-rstat.c"
+    check "patched live-rstat.c carries the CSS_RELEASED interception" \
+        grep -q 'CSS_RELEASED' "$P5WORK/src/userns/live-rstat.c"
+    check "patched live-rstat.c keeps the flush root NOT skipped when released" \
+        grep -q 'css_release_work_fn() sets CSS_RELEASED \*before\* the flush' "$P5WORK/src/userns/live-rstat.c"
+    check "patched live-rstat.c uses pr_warn_ratelimited" \
+        grep -q 'pr_warn_ratelimited' "$P5WORK/src/userns/live-rstat.c"
+    # 0004 then 0005 must chain on the pristine tree
+    P5CHAIN=$(mktemp -d "$ROOT/.work/p5chain.XXXXXX")
+    mkdir -p "$P5CHAIN/src/port618" "$P5CHAIN/src/userns"
+    cp "$PARENT/$LKM_SRC/src/port618/hooks.c" "$P5CHAIN/src/port618/hooks.c"
+    cp "$PARENT/$LKM_SRC/src/userns/live.h" "$P5CHAIN/src/userns/live.h"
+    cp "$PARENT/$LKM_SRC/src/userns/live-cgroup.c" "$P5CHAIN/src/userns/live-cgroup.c"
+    cp "$PARENT/$LKM_SRC/Makefile" "$P5CHAIN/Makefile"
+    (cd "$P5CHAIN" && patch -s -p1 -F0 < "$ROOT/patches/0004-port618-typeid-aware-16b-adrp-stub.patch" \
+        && patch -s -p1 -F0 < "$P5" >/dev/null 2>&1)
+    check "0004 then 0005 chain applies cleanly -p1 -F0" test $? -eq 0
+    rm -rf "$P5WORK" "$P5CHAIN"
+fi
+
+printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ] || exit 1
+exit 0

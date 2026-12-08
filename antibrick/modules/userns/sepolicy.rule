@@ -1,0 +1,42 @@
+# SELinux policy for the USER_NS anti-brick tier (v1.2.1).
+#
+# Status: intentionally a no-op.  This file exists so the tier has the same
+# sepolicy hook as the rest of the Droidspaces modules, and so the boundary is
+# written down next to the code that would need it.
+#
+# Why nothing is granted here
+# ---------------------------
+# 1. There is no upstream sepolicy.rule to merge.  The stable tier
+#    (xring_o1_droidspaces v1.2.0) ships no sepolicy.rule, neither in its source
+#    tree nor in its ZIP, so there is nothing to inherit.
+#
+# 2. The only host-side gap is the shell domain.  On the stock boot_b + v35
+#    kernel, root can create user namespaces, and so can every process inside a
+#    Droidspaces container (container processes are not in u:r:shell:s0).  The
+#    single denial observed in the M2 report is:
+#
+#      avc: denied { create } for comm="unshare" scontext=u:r:shell:s0
+#            tcontext=u:r:shell:s0 tclass=user_namespace permissive=0
+#
+#    i.e. only `adb shell` / uid 2000 cannot run `unshare --user`.  That is not
+#    needed for the 35/35 capability target and not needed by any container.
+#
+# 3. Granting it is a real loosening.  `user_namespace` is the entry point for a
+#    whole class of local privilege-escalation bugs, and the shell domain is
+#    reachable from adb and from any app that can spawn a shell.  Silently
+#    widening it in an "anti-brick" module would trade a documented, harmless
+#    limitation for an undocumented attack surface.
+#
+# Opt-in (not enabled)
+# --------------------
+# If you deliberately want host-side unprivileged user namespaces from the shell
+# domain, uncomment the two lines below and reboot.  Verify with
+#   adb shell unshare --user --map-root-user id
+# and remember that you are widening the shell domain on a production device.
+#
+# allow shell self:user_namespace create
+# allow shell self:user_namespace { search getattr setattr }
+#
+# Everything else the tier needs is already permitted by the stock policy:
+# loading kernel modules through ksud (u:r:ksu:s0), and every namespace
+# operation performed inside a container.

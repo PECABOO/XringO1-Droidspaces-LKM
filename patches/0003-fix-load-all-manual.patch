@@ -1,0 +1,50 @@
+From: M1 anti-brick work <m1@localhost>
+Subject: [PATCH 3/3] jinghu: repair the manual loader
+
+Three defects made load-all-manual.sh unusable on a current device:
+
+  * the devtmpfs payload hash was the pre-rebuild value (fbb6aff8...), so the
+    script aborted on the payload shipped in the v1.1.0 ZIP (db51aec1...);
+  * it called the toybox insmod, which cannot pass module parameters through
+    the KernelSU loader and fails under a locked-down SELinux policy;
+  * it hard-coded ro.product.device=jinghu, rejecting the identical kernel on
+    every other O1 device.
+
+Use ksud insmod, accept the recorded payload hash, and drop the product gate:
+the kernel release plus the BTF digest are the only identifiers that matter.
+
+--- a/jinghu-optional-adaptation/load-all-manual.sh
++++ b/jinghu-optional-adaptation/load-all-manual.sh
+@@ -2,7 +2,8 @@
+ # Manual loading only, never install this as a KernelSU boot service.
+ set -eu
+ test "$(id -u)" = 0 || { echo 'Run through su.' >&2; exit 1; }
+-test "$(getprop ro.product.device)" = jinghu || { echo 'Wrong device.' >&2; exit 1; }
++# No product/device gate: the kernel release and the BTF digest below are the
++# only identifiers that decide whether these payloads may be loaded.
+ test "$(uname -r)" = '6.18.21-android17-5-g284297031c53-abogki553682993-4k' || { echo 'Wrong kernel release.' >&2; exit 1; }
+ btf=$(sha256sum /sys/kernel/btf/vmlinux)
+ test "${btf%% *}" = 12d583a3afc87e1929df179977c8f8e6de8789afd521acdf99fafcad6c93b79d || { echo 'Kernel BTF differs from the tested device.' >&2; exit 1; }
+@@ -14,15 +15,18 @@
+ }
+ check_hash droid_lkm.ko 8e5a30b122975e8eb751253cafd0b06bb31fc7a932bb305b5f4461b61164ea6e
+ check_hash ds_ip6table_nat.ko bce12832bdad01c20443b924527de71673a4606d935e512b36dbe1f20b120279
+-check_hash ds_devtmpfs.ko fbb6aff8fe614ce989a948b628a016c261b60ede316eade9c0ebe1c1f64a7b4a
++check_hash ds_devtmpfs.ko db51aec1d59e26d6b0850d70e063282c7089abaeecbef955782a0ea071f00e13
++KSUD=/data/adb/ksud
++test -x "$KSUD" || KSUD=/data/adb/ksu/bin/ksud
++test -x "$KSUD" || { echo 'ksud not found; a KernelSU root shell is required.' >&2; exit 1; }
+ if ! grep -q '^droid_lkm ' /proc/modules; then
+-    insmod "$payload/droid_lkm.ko" syscall_entry=1 route=2
++    "$KSUD" insmod "$payload/droid_lkm.ko" syscall_entry=1 route=2
+ fi
+ if ! grep -q '^ds_ip6table_nat ' /proc/modules; then
+-    insmod "$payload/ds_ip6table_nat.ko"
++    "$KSUD" insmod "$payload/ds_ip6table_nat.ko"
+ fi
+ if ! grep -q '^ds_devtmpfs ' /proc/modules; then
+-    insmod "$payload/ds_devtmpfs.ko" device_test=1 watch_devices=1
++    "$KSUD" insmod "$payload/ds_devtmpfs.ko" device_test=1 watch_devices=1
+ fi
+ test "$(cat /sys/module/ds_devtmpfs/parameters/ready)" = Y
+ test "$(cat /sys/module/ds_devtmpfs/parameters/errors)" = 0

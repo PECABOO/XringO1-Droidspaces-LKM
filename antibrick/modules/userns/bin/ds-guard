@@ -1,0 +1,64 @@
+#!/system/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# ds-guard - inspect or clear the anti-brick sentinel.
+#
+#   ds-guard status   show armed/ok counters, disable state and breaker log
+#   ds-guard reset    clear the breaker, remove disable and reset the counters
+#
+# reset is the only supported way back from a tripped sentinel.  It never
+# loads or unloads kernel code.
+
+MODDIR=$(cd -- "${0%/*}/.." 2>/dev/null && pwd)
+[ -n "$MODDIR" ] || MODDIR=${0%/*}/..
+. "$MODDIR/common.sh"
+
+cmd=${1:-status}
+
+case "$cmd" in
+status)
+    ds_guard_init || {
+        echo "cannot create $GUARD_DIR"
+        exit 1
+    }
+    echo "guard_dir: $GUARD_DIR"
+    echo "armed_seq: $(ds_guard_get armed_seq)"
+    echo "ok_seq:    $(ds_guard_get ok_seq)"
+    if [ -f "$MODDIR/disable" ]; then
+        echo "disable:   present"
+    else
+        echo "disable:   absent"
+    fi
+    if [ -f "$GUARD_DIR/breaker.log" ]; then
+        echo "breaker.log:"
+        sed 's/^/  /' "$GUARD_DIR/breaker.log"
+    else
+        echo "breaker.log: absent"
+    fi
+    echo "modules:"
+    for name in droid_lkm droidspaces_ns ds_xt_addrtype ds_ip6table_nat ds_devtmpfs ds_macvlan; do
+        if ds_is_loaded "$name"; then
+            echo "  $name: resident"
+        else
+            echo "  $name: absent"
+        fi
+    done
+    exit 0
+    ;;
+reset)
+    ds_guard_init || exit 1
+    rm -f "$MODDIR/disable" 2>/dev/null
+    rm -f "$GUARD_DIR/breaker.log" 2>/dev/null
+    rm -f "$GUARD_DIR/dmesg.log" 2>/dev/null
+    printf '0\n' >"$GUARD_DIR/armed_seq"
+    printf '0\n' >"$GUARD_DIR/ok_seq"
+    rm -rf "$STATE_DIR/lock" 2>/dev/null
+    sync
+    echo "sentinel reset: armed_seq=0 ok_seq=0, disable removed"
+    exit 0
+    ;;
+*)
+    echo "usage: ds-guard status|reset" >&2
+    exit 2
+    ;;
+esac

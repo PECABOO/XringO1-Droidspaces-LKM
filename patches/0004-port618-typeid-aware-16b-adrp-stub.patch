@@ -1,0 +1,244 @@
+From: Droidspaces USER_NS LKM v1.2.4 formal release <module maintainer>
+Subject: [PATCH 4/4] port618: typeid-aware stubs — 16-byte bti/adrp/add/br for
+ close neighbours
+
+Root cause (field-verified Oops, register-level evidence)
+=========================================================
+
+kCFI (CONFIG_CFI=y, CONFIG_CFI_PERMISSIVE unset on the target g284
+6.18.21 kernel) places a 4-byte type hash immediately in front of every
+address-taken function, and kallsyms folds those 4 bytes into the
+*preceding* symbol's reported size.  The old stub builder judged the
+patch window against that inflated size and wrote a 5-word (20-byte)
+literal-pool stub:
+
+    patch[0..2]  bti c / ldr x16,[pc,#8] / br x16
+    patch[3..4]  lower/upper_32_bits(replacement)   <- word 5 lands at
+                                                    address+16
+
+On the target image two hooked symbols are exactly 20 bytes away from
+their next neighbour, so the 5th stub word overwrites the neighbour's
+kCFI typeid slot at neighbour-4:
+
+  * set_lookup  (kernel/ucount.c)      -> next symbol set_permissions,
+                                          gap 0x14 = 20 B, safe window 16 B
+  * net_ns_get_ownership (net/core/net_namespace.c)
+                                       -> next symbol net_ns_barrier,
+                                          gap 0x14 = 20 B, safe window 16 B
+                                          (latent second instance, not yet
+                                          fatal because net_ns_barrier is
+                                          only called directly)
+
+For set_lookup the overwritten word was the typeid of set_permissions:
+every open("/proc/sys/user/max_*_namespaces") makes sysctl_perm() do an
+indirect call whose kCFI check then reads 0xffffffe8 (upper_32_bits of
+the module address) instead of the expected 0xb77324c6:
+
+    CFI failure at sysctl_perm+0x84/0x98
+      (target: set_permissions+0x0/0x54; expected type: 0xb77324c6)
+    Internal error: Oops - CFI
+    -> panic_on_oops=1 -> panic() -> panic_timeout=-1
+       -> emergency_restart()  == instant cold reset
+
+Register evidence from the captured Oops: x8 = &set_permissions
+(0xffffffe8b33626e4), x16 = 00000000ffffffe8 = the corrupted typeid =
+upper_32_bits(replacement), x17 = 0xb77324c6 = expected type.
+A static census of all 139 hooks against device /proc/kallsyms found
+exactly these two offenders (both 20 B gap / 16 B safe window).
+
+Fix
+===
+
+1. patch_limit(): shrink the stub window by the 4-byte typeid that
+   kallsyms folded into the neighbour's size:
+
+       static unsigned long patch_limit(unsigned long size)
+       {
+               return size > sizeof(u32) ? size - sizeof(u32) : 0;
+       }
+
+2. build_adrp_stub(): when the 20-byte literal-pool stub no longer fits
+   (limit < 20) but 16 bytes are available, use a literal-free 16-byte
+   stub that never touches address+16:
+
+       bti c
+       adrp x16, <replacement>
+       add  x16, x16, #:lo12:<replacement>
+       br   x16
+
+   (instruction encodings cross-checked against llvm-mc -triple=aarch64;
+    +/- page-offset cases verified)
+
+3. prepare_hook(): three-tier decision — 16-byte adrp stub when
+   limit >= 16, else the 2-instruction short stub with the size check
+   tightened from `size < 8` to `limit < 8`, else the full 20-byte stub
+   (now guaranteed safe because the window is patch_limit()).
+
+The hooks.c part of this patch also carries the v1.2.3-exp hook-table
+hygiene fixes (drop the 6.12-arity FUSE takeovers
+fuse_change_attributes_common / fuse_fillattr / fuse_update_get_attr and
+the __scm_send takeover, whose bodies mismatch the 6.18 contract); the
+accompanying file-level kCFI opt-out pragmas in nsproxy.c, proc_ns.c,
+live-mount-618.c and live-unix.c ship separately.
+
+Verified on-device (stock 6.18.21 boot_b, panic_on_oops=1 left untouched):
+40/40 "CFI failure at sysctl_perm" cold resets with the old stub ->
+0 CFI failures afterwards; dmesg confirms exactly the two expected
+16-byte stubs are installed:
+
+    droidspaces_ns: hook set_lookup: 16-byte adrp stub (size=20 limit=16)
+      to keep the next symbol's kCFI type hash intact
+    droidspaces_ns: hook net_ns_get_ownership: 16-byte adrp stub
+      (size=20 limit=16) to keep the next symbol's kCFI type hash intact
+
+--- a/src/port618/hooks.c
++++ b/src/port618/hooks.c
+@@ -284,8 +284,20 @@
+ 	HOOK("fuse_get_req", ds_userns_fuse_get_req),
+ 	HOOK("fuse_parse_param", ds_userns_fuse_parse_param),
+ 	HOOK("fuse_show_options", ds_userns_fuse_show_options),
+-	HOOK("fuse_change_attributes_common", ds_userns_fuse_change_attributes_common),
+-	HOOK("fuse_fillattr", ds_userns_fuse_fillattr),
++	/*
++	 * v1.2.3-exp fix #2 (audit section 7): the next three entry takeovers are
++	 * unrelated to userns semantics and their bodies come from the
++	 * android16-6.12 DDK, so they mismatch 6.18 in both prototype and
++	 * semantics. Leave them to the native 6.18 implementation:
++	 *
++	 *   fuse_change_attributes_common  6.12 takes 5 args, 6.18 takes 6
++	 *                                  (adds evict_ctr) -> lost inval_mask guard
++	 *   fuse_fillattr                  depends on the cached_i_blkbits above
++	 *   fuse_update_get_attr           cache-hit branch omits stat->blksize
++	 *
++	 * HOOK("fuse_change_attributes_common", ds_userns_fuse_change_attributes_common),
++	 * HOOK("fuse_fillattr", ds_userns_fuse_fillattr),
++	 */
+ 	HOOK("fuse_allow_current_process", ds_userns_fuse_allow_current_process),
+ 	HOOK("fuse_do_setattr", ds_userns_fuse_do_setattr),
+ 	HOOK("fuse_get_acl", ds_userns_fuse_get_acl),
+@@ -295,12 +307,29 @@
+ 	HOOK("fuse_permission", ds_userns_fuse_permission),
+ 	HOOK("fuse_setattr", ds_userns_fuse_setattr),
+ 	HOOK("fuse_getattr", ds_userns_fuse_getattr),
+-	HOOK("fuse_update_get_attr", ds_userns_fuse_update_get_attr),
++	/* v1.2.3-exp fix #2: see above.
++	 * HOOK("fuse_update_get_attr", ds_userns_fuse_update_get_attr),
++	 */
+ 	HOOK_ORIGINAL("do_set_acl", ds_userns_fuse_do_set_acl, ds_userns_fuse_do_set_acl_original),
+ 	HOOK_ORIGINAL("do_get_acl", ds_userns_fuse_do_get_acl, ds_userns_fuse_do_get_acl_original),
+ 	HOOK_ORIGINAL("sk_getsockopt", ds_userns_sk_getsockopt, ds_userns_sk_getsockopt_original),
+ 	HOOK("netlink_recvmsg", ds_userns_netlink_recvmsg),
+-	HOOK("__scm_send", ds_userns_scm_send),
++	/*
++	 * v1.2.3-exp fix #3 (audit section 7): drop the __scm_send takeover.
++	 *
++	 * The v35 body carries 6.12 semantics and loses the 6.18
++	 * scm_replace_pid() -> pidfs_register_pid() contract, so a struct pid
++	 * passed over SCM_CREDENTIALS/SCM_PIDFD never gets a pidfs attr. Later
++	 * pidfs_alloc_file() then trips VFS_WARN_ON_ONCE(!pid->attr), and
++	 * pidfs_coredump() dereferences attr->__pei unguarded.
++	 *
++	 * pidfs_register_pid is linkage=static on g284, so the module cannot
++	 * link it and cannot repair this in place. The only userns work the body
++	 * did was make_kuid(current_user_ns(), ...), which native __scm_send
++	 * already does identically. Removing the hook is therefore lossless.
++	 *
++	 * HOOK("__scm_send", ds_userns_scm_send),
++	 */
+ 	HOOK("unix_dgram_recvmsg", ds_userns_unix_dgram_recvmsg_entry),
+ 	HOOK("unix_seqpacket_recvmsg", ds_userns_unix_seqpacket_recvmsg),
+ 	HOOK("__unix_dgram_recvmsg", ds_userns_unix_dgram_recvmsg),
+@@ -482,11 +511,63 @@
+ }
+ #endif
+ 
++/*
++ * kCFI puts a 4-byte type hash immediately in front of every address-taken
++ * function, and kallsyms folds those bytes into the *preceding* symbol's size.
++ * A stub therefore must never write into the last 4 bytes of the reported
++ * range: that word belongs to the next symbol, and overwriting it turns every
++ * kCFI-checked indirect call to that neighbour into
++ *
++ *     CFI failure at <caller> (target: <neighbour>; expected type: 0x...)
++ *     Internal error: Oops - CFI
++ *
++ * which is fatal (panic_on_oops=1 -> panic -> cold reset).  Observed in the
++ * field: set_lookup (kernel/ucount.c) is exactly 20 bytes away from
++ * set_permissions, so a 20-byte stub replaced the type hash of
++ * set_permissions with the high half of the module address (0xffffffe8).
++ */
++static unsigned long patch_limit(unsigned long size)
++{
++	return size > sizeof(u32) ? size - sizeof(u32) : 0;
++}
++
++/*
++ * 16-byte stub for symbols that are too close to the next type hash for the
++ * 20-byte literal-pool stub:
++ *
++ *     bti c
++ *     adrp x16, <replacement>
++ *     add  x16, x16, #:lo12:<replacement>
++ *     br   x16
++ *
++ * The kernel's own prefix (including the type hash at -4) is left intact.
++ */
++static int build_adrp_stub(struct ds_hook *hook)
++{
++	unsigned long pc = hook->address + 4;
++	long pages = ((long)(hook->replacement & ~0xfffUL) -
++		      (long)(pc & ~0xfffUL)) >> 12;
++	u32 immlo, immhi;
++
++	if (pages < -(1L << 20) || pages >= (1L << 20))
++		return -ERANGE;
++	immlo = (u32)pages & 0x3;
++	immhi = ((u32)pages >> 2) & 0x7ffff;
++
++	hook->patch[0] = 0xd503245f;					/* bti c */
++	hook->patch[1] = 0x90000010 | (immlo << 29) | (immhi << 5);	/* adrp x16 */
++	hook->patch[2] = 0x91000210 |
++		((u32)(hook->replacement & 0xfff) << 10);		/* add x16,x16,#lo12 */
++	hook->patch[3] = 0xd61f0200;					/* br x16 */
++	hook->patch_words = 4;
++	return 0;
++}
++
+ static int prepare_hook(struct ds_hook *hook)
+ {
+ 	char symbol[KSYM_SYMBOL_LEN];
+ 	char *start, *end;
+-	unsigned long offset, size;
++	unsigned long offset, size, limit;
+ 	int entry_offset = 0;
+ 
+ 	hook->address = kallsyms_name_to_addr(hook->name);
+@@ -544,15 +625,24 @@
+ 		       hook->name, symbol, offset, entry_offset, size, sizeof(hook->saved));
+ 		return -EINVAL;
+ 	}
+-	if (size < entry_offset + sizeof(hook->saved)) {
++	limit = patch_limit(size);
++	if (limit < entry_offset + sizeof(hook->saved)) {
++		/* Too close to the next symbol's type hash for the 20-byte stub.
++		 * A 16-byte adrp/add/br stub needs no literal pool. */
++		if (!hook->original && !entry_offset && limit >= 16 &&
++		    !build_adrp_stub(hook)) {
++			pr_info("hook %s: 16-byte adrp stub (size=%lu limit=%lu) to keep the next symbol's kCFI type hash intact\n",
++				hook->name, size, limit);
++			return 0;
++		}
+ 		/* Preserve the function's indirect-call BTI landing pad and replace
+ 		 * its first body instruction with a direct B to the module. */
+ 		long distance = (long)hook->replacement - (long)(hook->address + 4);
+-		if (hook->original || entry_offset || size < 8 ||
++		if (hook->original || entry_offset || limit < 8 ||
+ 		    (hook->saved[0] & 0xffffff3f) != 0xd503241f ||
+ 		    distance < -SZ_128M || distance >= SZ_128M || (distance & 3)) {
+-			pr_err("short hook entry is unsupported: %s size=%lu words=%08x %08x %08x %08x\n",
+-			       hook->name, size, hook->saved[0], hook->saved[1],
++			pr_err("short hook entry is unsupported: %s size=%lu limit=%lu words=%08x %08x %08x %08x\n",
++			       hook->name, size, limit, hook->saved[0], hook->saved[1],
+ 			       hook->saved[2], hook->saved[3]);
+ 			return -EOPNOTSUPP;
+ 		}

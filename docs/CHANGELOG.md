@@ -1,0 +1,102 @@
+# 变更日志 / CHANGELOG
+
+**Authors: PECABOO & @ayya7128**
+
+记录玄戒 O1 Droidspaces 免刷 boot 内核模块工程从 `v1.2.0`（稳定档基线）到 `v1.2.5`（防砖增强档正式封版）的完整演进。
+所有版本均在真机（原厂 `boot_b`，`panic_on_oops=1` 不作弊）上验证。
+
+---
+
+## v1.2.5-antibrick（2026-12-08，正式封版）
+
+**里程碑**：把上游 6.18 偶发 `css_rstat_flush` 空指针冷复位从"无法处理的内核 bug"变成"可拦截、可计数、可存活"的事件。
+
+- **修复 B（`patches/0005`）：LKM 层 `css_rstat_flush` / `css_rstat_updated` NULL 防护**
+  - v35 typeid-aware inline hook 引擎新增两条入口替换（hook 表 153 → 155）；
+  - 替换体严格对照 6.18 原生 `kernel/cgroup/rstat.c` 转录，正常路径逐语义一致；
+  - 对 `flush(css==NULL)` / `updated(css==NULL)` / `!css->rstat_cpu`（CSS_RELEASED）/
+    backlog 节点 `owner==NULL`（候选 B）/ `->updated_children` 链 `*nextp==NULL`（候选 A）/
+    `css_rstat_push_children` NULL 链接 / flush 走到的已释放 `pos` 全部安全拦截，
+    `pr_warn_ratelimited` + 原子计数，**绝不解引用 0x20**；
+  - flush 根不入拦截（`css_release_work_fn` 先置 CSS_RELEASED 再 flush，拦根会破坏正常释放路径）；
+  - 导入符号 731 → 744（+13），设备 `/proc/kallsyms` 全解析 0 missing；
+  - `compare-btf.py`：模块 BTF vs 设备 `g284-vmlinux.btf`，863 个聚合结构全等、0 差异。
+- **修复 A：`ds_userns_free_cgroup_ns()` 释放顺序与原生 6.18 对齐**
+  - 先 `ns_tree_remove(ns)`，再 `put_css_set` → `dec_ucounts` → `put_user_ns` →
+    `ns_common_free` → `kfree_rcu`，消除并发 nstree 消费者观察到半拆除状态的窗口。
+- **真机定向压测**：120 轮 host 侧 cgroup 建删 + USER_NS 创建销毁 + 30 批容器侧 churn
+  （`systemd-run --scope` ×91、容器内 `unshare -Ur` ×90、`bwrap --unshare-user` ×30），
+  **0 Oops、0 CFI failure、0 冷复位**；停容器 + 30 秒静置观测仍 0 复位；
+  防护计数压测期 `pos_released_css` 拦截 3119 次。
+- 携带 v1.2.4 全部能力零删减；`test-antibrick.sh` 201 passed / 0 failed。
+- 载荷 `droidspaces-ns-o1-fuse-pidref-v35-current.ko` SHA-256 `1dd6bf86…8a2934`。
+- 上游回馈：`patches/0004` + `patches/0005` 在 `Droidspaces-LKM` 树根 `-p1 -F0` 零 fuzz，
+  0004 → 0005 可链式应用；`patches/0005` 同时附上游内核侧根治 hunk 供评估合入。
+
+## v1.2.4-antibrick（2026-12-08，正式封版）
+
+**里程碑**：根治 v1.2.3 下"容器内进程一访问 `/proc/sys/user/*` 就整机冷复位"的 kCFI typeid 覆盖缺陷。
+
+- **`patches/0004`：6.18 kCFI typeid 感知 16 字节 `adrp` 桩**
+  - 20 字节打桩保留被 hook 函数自身的 `-4` typeid，`patch_limit(size) = size - 4`
+    保证紧邻符号 typeid 完好；真机 Oops 寄存器证据闭环，修复后 0 次 CFI 失败。
+- **GNOME 50 横屏桌面真机点亮**：mutter 50.1 / `wayland-0` / 3200×2136 横屏
+  （12800 字节 stride 天然满足 Panfrost 64B 对齐）+ Native Gallium Panfrost（`libgallium-26.3.0` 直驱 kbase）。
+- **发现并记录**上游 6.18 `css_rstat_flush` NULL+0x20 两次语义完全一致的冷复位现场（15:12 / 16:49），
+  `last_kmsg` 取证闭环，留待 v1.2.5 在 LKM 层拦截。
+- 载荷更新：`droidspaces-ns-o1-fuse-pidref-v35-current.ko` SHA-256 `0bcf981e…04b95d`；
+  zip `be546927…3d873d51`。
+
+## v1.2.3-exp（2026-12-08，实验档）
+
+三点最小修复（并入 v1.2.4 正式档）：
+
+- kCFI opt-out 精准化（只对必要符号豁免，收窄侵入面）；
+- FUSE arity 交回原生（不再覆盖原生回调签名）；
+- 移除 `__scm_send` 导入（消除不必要的 kabi 依赖）。
+
+## v1.2.2-antibrick（2026-12-08，正式档）
+
+**里程碑**：完整防砖框架落地，稳定性可自证。
+
+- `ds-preflight` **8 道硬闸门**（C 源码 `antibrick/ds-preflight/`）：安装时与每次加载前
+  逐项核对内核 / vermagic / 符号原型 / 载荷 SHA-256 / 双档互斥（Gate 7），任一不通过直接中止；
+- `post-fs-data` **零 `insmod` 熔断哨兵**（`bin/ds-guard`）：异常下次开机自动禁用自己，绝不二次黑砖；
+- **三态 `action.sh`** 一键激活：未激活→激活 / 已激活→只报状态 / 已熔断→只报原因与恢复命令；
+- `bin/ds-fix-container-systemd`：修复容器 systemd `233/RUNTIME_DIRECTORY`
+  （15 个 unit patch + 21 条 tmpfiles，幂等可逆，`--revert` 后 `systemctl --failed` = 0）；
+- 全部脚本零 `reboot` / `svc power reboot` / `setprop ctl.restart`（打包器 + 单测双重断言）；
+- `test-antibrick.sh` 单测体系建立（后续版本演进至 201 项）；
+- zip `ea274bf7…64be92`。
+
+## v1.2.1-antibrick（2026-12-08，过渡档）
+
+- USER_NS v35 载荷初步定型（`droidspaces-ns-o1-fuse-pidref-v35-current.ko` 前身）；
+- 安装器逐字节 SHA-256 校验；zip `a78d9736…830692`。
+
+## v1.2.0-antibrick（2026-12-08，稳定档基线）
+
+**稳定档 `xring_o1_droidspaces` 首发**：只补 Docker / 容器网络，求稳。
+
+- 载荷 4 件套：`droid_lkm` + `ds_devtmpfs` + `ds_ip6table_nat` + `ds_macvlan`；
+- 与增强档共用同一套防砖框架（8 道闸门 + 熔断哨兵 + 三态 action，零删减）；
+- `ds-preflight` Gate 7 双向互斥：两档不可同时启用（单后端规则）；
+- 默认 `mode=l0`：开机 `boot_completed` 后做一次预检加载并立即卸载，不驻留；
+- zip `3d5abc2a…88ba3e44`（本仓库 Release `stable-v1.2.0-antibrick` 资产与该构建逐字节一致）。
+
+---
+
+## 发布物索引
+
+| 版本 | 资产 |
+|---|---|
+| `v1.2.5-antibrick` | `xring-o1-droidspaces-userns-v35-v1.2.5-antibrick.zip`（`7d95ab50…b356e`）+ `.sha256` |
+| `v1.2.5-antibrick` | `xring-o1-droidspaces-userns-v1.2.5-release-bundle.zip`（可直接转发的完整包） |
+| `stable-v1.2.0-antibrick` | `xring-o1-droidspaces-stable-v1.2.0-antibrick.zip`（`3d5abc2a…ba3e44`） |
+
+预编译 `.zip` / `.ko` 不进 git，统一发布在 GitHub Release。
+
+## 兼容内核
+
+- `6.18.21-android17-5-g284297031c53-abogki553682993-4k`
+- `6.18.21-android17-5-g1d099fcb35e0-abogki538445360-4k`

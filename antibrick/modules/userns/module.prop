@@ -1,0 +1,6 @@
+id=xring_o1_droidspaces_userns
+name=玄戒O1 Droidspaces USER_NS（防砖增强档）
+version=v1.2.5-antibrick
+versionCode=1250
+author=ayya7128 & PECABOO
+description=防砖增强档 v1.2.5（基于 v1.2.4）：15:12/16:49 两次语义完全一致的 css_rstat_flush NULL+0x20 冷复位（Workqueue: cgroup_release css_release_work_fn，ldr x10,[x12,#0x20]，x12=0）定向根治——修复 B：v35 typeid-aware inline hook 引擎新增 css_rstat_flush / css_rstat_updated 两条入口替换（严格对照 6.18 原生实现转录，kCFI typeid/vermagic/ABI 全部校验 0 差异），对 owner==NULL、updated_children 链 NULL 链接与 CSS_RELEASED 状态做安全拦截（pr_warn_ratelimited + 命中计数，绝不解引用 0x20，真机 120+30 轮压测 0 Oops 0 冷复位）；修复 A：ds_userns_free_cgroup_ns 释放顺序与原生 6.18 对齐（先 ns_tree_remove 后 put_css_set）。默认仅开机做 L0 预检并立即卸载；在 KernelSU 模块列表点「运行」一键激活（action.sh），熔断后点「运行」只报状态不加载。附 ds-fix-container-systemd 修复容器 systemd 233。

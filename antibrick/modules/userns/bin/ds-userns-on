@@ -1,0 +1,162 @@
+#!/system/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# ds-userns-on - explicit, one-shot activation of the USER_NS tier.
+#
+# Nothing in this module activates USER_NS automatically.  This CLI is the
+# only path, and it refuses to run unless every precondition holds:
+#
+#   1. root shell
+#   2. no competing backend: the stable module is either absent, or installed
+#      and disabled (single backend rule)
+#   3. ds-preflight passes all eight gates
+#   4. the sentinel is armed and synced before the loader is called
+#   5. every payload is verified resident before the sentinel is confirmed
+#
+# v1.2.1 loads the full five-module set, in the order that was verified on the
+# stock boot_b + v35 device (see the M2 report, section 11):
+#
+#   droidspaces_ns   USER_NS core (activate=1)
+#   ds_xt_addrtype   Docker legacy addrtype
+#   ds_ip6table_nat  IPv6 NAT (--net=nat IPv6)
+#   ds_devtmpfs      devtmpfs / hardware-access mode   [permanent]
+#   ds_macvlan       macvlan (--net=macvlan)
+#
+# ds_devtmpfs is [permanent]: it cannot be unloaded once loaded, only a full
+# restart removes it.  It is therefore loaded last, and uninstall.sh says so.
+#
+# On any failure the sentinel stays armed, so the next boot disables the
+# module instead of retrying a load that already failed once.
+
+MODDIR=$(cd -- "${0%/*}/.." 2>/dev/null && pwd)
+[ -n "$MODDIR" ] || MODDIR=${0%/*}/..
+. "$MODDIR/common.sh"
+
+USERNS_HASH=1dd6bf866a973053dc7f8c4878de2d71b0365c4bfd336b5d516cedd6578a2934
+ADDRTYPE_HASH=7d14cced4bbaf8eea00834fbed9fc749dcbe159c2abd8ea15af64beb14888e56
+IP6NAT_HASH=bce12832bdad01c20443b924527de71673a4606d935e512b36dbe1f20b120279
+DEVTMPFS_HASH=db51aec1d59e26d6b0850d70e063282c7089abaeecbef955782a0ea071f00e13
+MACVLAN_HASH=f9c81d48e75168c27660f786228af8f0f92ae0a29e7425e75d2f796659f606cb
+
+PREFLIGHT=$MODDIR/bin/ds-preflight
+CONF=$MODDIR/etc/preflight.conf
+STABLE_DIR=${DS_STABLE_DIR:-$ROOT/data/adb/modules/xring_o1_droidspaces}
+
+die() {
+    echo "ds-userns-on: $*" >&2
+    ds_log "ds-userns-on: ERROR: $*"
+    exit 1
+}
+
+say() {
+    echo "ds-userns-on: $*"
+    ds_log "ds-userns-on: $*"
+}
+
+# DS_ALLOW_NONROOT exists only for the PC simulation in test-antibrick.sh;
+# it is never set on a device.
+if [ "${DS_ALLOW_NONROOT:-0}" != 1 ]; then
+    [ "$(id -u)" = 0 ] || die 'must run from a root shell'
+fi
+
+# Single backend rule.  An absent stable module is fine (nothing competes); an
+# installed one must be disabled.  Only "installed and enabled" is refused.
+if [ -d "$STABLE_DIR" ] && [ ! -f "$STABLE_DIR/disable" ]; then
+    die "the stable module is installed and enabled; disable $STABLE_DIR first (single backend rule)"
+fi
+
+if ds_is_loaded droid_lkm; then
+    die 'droid_lkm is still resident; disable the stable module and restart before activating USER_NS'
+fi
+
+if ds_is_loaded droidspaces_ns; then
+    die 'droidspaces_ns is already resident'
+fi
+
+[ -x "$PREFLIGHT" ] || die 'ds-preflight is missing'
+[ -x "$(ds_ksud)" ] || die 'ksud is missing'
+
+ds_check_payload "$MODDIR/kernel/droidspaces-ns-o1-fuse-pidref-v35-current.ko" "$USERNS_HASH" ||
+    die 'USER_NS payload hash mismatch'
+ds_check_payload "$MODDIR/kernel/ds_xt_addrtype-kallrecon-g284-diag.ko" "$ADDRTYPE_HASH" ||
+    die 'addrtype payload hash mismatch'
+ds_check_payload "$MODDIR/kernel/ds_ip6table_nat.ko" "$IP6NAT_HASH" ||
+    die 'ip6table_nat payload hash mismatch'
+ds_check_payload "$MODDIR/kernel/ds_devtmpfs.ko" "$DEVTMPFS_HASH" ||
+    die 'devtmpfs payload hash mismatch'
+ds_check_payload "$MODDIR/kernel/ds_macvlan.ko" "$MACVLAN_HASH" ||
+    die 'macvlan payload hash mismatch'
+
+say 'running ds-preflight'
+"$PREFLIGHT" --root "$ROOT" --config "$CONF" \
+    --payload "$MODDIR/kernel/droidspaces-ns-o1-fuse-pidref-v35-current.ko" \
+    --payload-sha256 "$USERNS_HASH" || die 'ds-preflight refused the activation'
+
+ds_guard_bump armed_seq || die 'cannot arm the sentinel'
+sync
+
+KSUD=$(ds_ksud)
+
+# load_one <label> <file> <module-name> [insmod args...]
+# Optional payloads warn instead of aborting; the USER_NS core is mandatory.
+load_one() {
+    _label=$1
+    _file=$2
+    _name=$3
+    shift 3
+    if ds_is_loaded "$_name"; then
+        say "$_label already resident, skipping"
+        return 0
+    fi
+    say "loading $_label"
+    ds_log "insmod $_file $*"
+    if "$KSUD" insmod "$_file" "$@" >>"$LOG" 2>&1 && ds_is_loaded "$_name"; then
+        return 0
+    fi
+    return 1
+}
+
+load_one 'USER_NS payload (activate=1 userns_device_test=1)' \
+    "$MODDIR/kernel/droidspaces-ns-o1-fuse-pidref-v35-current.ko" droidspaces_ns \
+    activate=1 userns_device_test=1 ||
+    die 'USER_NS payload failed to load; sentinel stays armed'
+
+load_one 'ds_xt_addrtype' \
+    "$MODDIR/kernel/ds_xt_addrtype-kallrecon-g284-diag.ko" ds_xt_addrtype ||
+    echo 'ds-userns-on: warning: ds_xt_addrtype failed; Docker legacy addrtype stays unavailable' >&2
+
+load_one 'ds_ip6table_nat' \
+    "$MODDIR/kernel/ds_ip6table_nat.ko" ds_ip6table_nat ||
+    echo 'ds-userns-on: warning: ds_ip6table_nat failed; IPv6 NAT stays unavailable' >&2
+
+load_one 'ds_devtmpfs [permanent] (watch_devices=1)' \
+    "$MODDIR/kernel/ds_devtmpfs.ko" ds_devtmpfs watch_devices=1 ||
+    echo 'ds-userns-on: warning: ds_devtmpfs failed; hardware-access mode falls back to tmpfs' >&2
+
+load_one 'ds_macvlan' \
+    "$MODDIR/kernel/ds_macvlan.ko" ds_macvlan ||
+    echo 'ds-userns-on: warning: ds_macvlan failed; --net=macvlan stays unavailable' >&2
+
+ds_is_loaded droidspaces_ns || die 'droidspaces_ns did not appear in /proc/modules'
+
+ds_guard_bump ok_seq || die 'cannot confirm the sentinel'
+sync
+
+# Publish the new state immediately: status.txt must never be left showing the
+# boot-time "[预检通过]" line once L1 is live.
+ds_status_active
+
+_count=0
+_missing=
+for _m in droidspaces_ns ds_xt_addrtype ds_ip6table_nat ds_devtmpfs ds_macvlan; do
+    if ds_is_loaded "$_m"; then
+        _count=$((_count + 1))
+    else
+        _missing="$_missing $_m"
+    fi
+done
+
+say "USER_NS active; ${_count}/5 payloads resident"
+[ -n "$_missing" ] && say "warning: not resident:${_missing}"
+say 'refresh the Droidspaces capability cache (droidspaces check)'
+exit 0

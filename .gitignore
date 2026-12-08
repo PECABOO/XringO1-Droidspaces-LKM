@@ -1,0 +1,20 @@
+# Build artifacts & prebuilt binaries — never commit these.
+dist/
+.work/
+*.ko
+*.o
+*.zip
+*.cmd
+*.mod
+*.mod.c
+Module.symvers
+modules.order
+.cache/
+build/
+bin/ds-preflight
+bin/ds-preflight-host
+
+# Editor / OS noise
+*.swp
+*~
+.DS_Store
