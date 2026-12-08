@@ -57,7 +57,7 @@ set_perm "$MODPATH/service.sh" 0 0 0755
 set_perm "$MODPATH/uninstall.sh" 0 0 0755
 set_perm "$MODPATH/common.sh" 0 0 0755
 
-ui_print '- 作者：ayya7128 & PECABOO'
+ui_print '- 作者：ayyy7128 & PECABOO'
 ui_print "- 内核检查通过：$(uname -r)"
 ui_print '- 载荷：5 个 .ko（USER_NS v35 + ds_xt_addrtype + ds_ip6table_nat + ds_devtmpfs + ds_macvlan），全部 SHA-256 校验。'
 ui_print '- 正在执行安装前预检（不会加载任何内核模块）……'

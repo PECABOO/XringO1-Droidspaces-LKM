@@ -4,7 +4,7 @@
 
 **[English Version / 跳转英文版](#english)**
 
-**Authors: PECABOO & @ayya7128**
+**Authors: PECABOO & @ayyy7128**
 
 - **中文目录**
   - [1. 项目简介](#1-项目简介)
@@ -245,7 +245,7 @@ rstat 防护是**拦截而非根治**——底层生命周期竞争仍需上游�
 
 | 贡献者 | 贡献 |
 |---|---|
-| **[@ayya7128](https://github.com/ayya7128)** | 玄戒 O1 6.18 `USER_NS` v35 LKM 移植与原始构建基线 |
+| **[@ayyy7128](https://github.com/ayyy7128)** | 玄戒 O1 6.18 `USER_NS` v35 LKM 移植与原始构建基线 |
 | **[PECABOO](https://github.com/PECABOO)** | 防黑砖架构、6.18 kCFI 16B `adrp` 桩修复（`patches/0004`）、`css_rstat_flush` 防护（`patches/0005`）、容器 systemd 适配与真机验证 |
 
 ### 9.2 生态基石
@@ -280,7 +280,7 @@ rstat 防护是**拦截而非根治**——底层生命周期竞争仍需上游�
 
 **[中文版本 / Jump to Chinese](#top)**
 
-**Authors: PECABOO & @ayya7128**
+**Authors: PECABOO & @ayyy7128**
 
 - **Table of Contents (English)**
   - [1. About](#1-about)
@@ -546,7 +546,7 @@ DWARF/`__FILE__` remapped to `/ds-v35-build`), and the formal packages are byte-
 
 | Contributor | Contribution |
 |---|---|
-| **[@ayya7128](https://github.com/ayya7128)** | XRING O1 6.18 `USER_NS` v35 LKM port and the original build baseline |
+| **[@ayyy7128](https://github.com/ayyy7128)** | XRING O1 6.18 `USER_NS` v35 LKM port and the original build baseline |
 | **[PECABOO](https://github.com/PECABOO)** | Antibrick architecture, 6.18 kCFI 16B `adrp` stub fix (`patches/0004`), `css_rstat_flush` guard (`patches/0005`), container systemd adaptation and on-device verification |
 
 ### 9.2 Ecosystem Pillars

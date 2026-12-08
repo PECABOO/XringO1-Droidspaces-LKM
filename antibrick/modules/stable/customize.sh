@@ -41,7 +41,7 @@ set_perm "$MODPATH/service.sh" 0 0 0755
 set_perm "$MODPATH/uninstall.sh" 0 0 0755
 set_perm "$MODPATH/common.sh" 0 0 0755
 
-ui_print '- 作者：ayya7128 & PECABOO'
+ui_print '- 作者：ayyy7128 & PECABOO'
 ui_print "- 内核检查通过：$(uname -r)"
 ui_print '- 正在执行安装前预检（不会加载任何内核模块）……'
 if "$MODPATH/bin/ds-preflight" --root "${DS_ROOT:-}" --no-symbol-check \

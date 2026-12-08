@@ -2,5 +2,5 @@ id=xring_o1_droidspaces
 name=玄戒O1 Droidspaces支持（防砖稳定档）
 version=v1.2.0-antibrick
 versionCode=1200
-author=ayya7128 & PECABOO
+author=ayyy7128 & PECABOO
 description=防砖稳定档：v1.1.0 四件套 + ds-preflight 八道闸门 + 崩溃哨兵 + boot_completed 延迟加载 + 软重启幂等 + 与 droidspaces_ns 互斥。安装不加载，开机后加载。

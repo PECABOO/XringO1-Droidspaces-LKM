@@ -1,6 +1,6 @@
 # 玄戒 O1 Droidspaces USER_NS 防砖增强档 `v1.2.5`（正式封版）
 
-面向：小米平板 7 Ultra（`jinghu` / 玄戒 O1）、已用 **KernelSU**（免刷 boot，含锁 BL 临时 root 方案）的用户，以及 `@ayya7128`。
+面向：小米平板 7 Ultra（`jinghu` / 玄戒 O1）、已用 **KernelSU**（免刷 boot，含锁 BL 临时 root 方案）的用户，以及 `@ayyy7128`。
 适用内核：`6.18.21-android17-5-g284297031c53-abogki553682993-4k`（原厂 `boot_b`）与
 `6.18.21-android17-5-g1d099fcb35e0-abogki538445360-4k`。
 
@@ -263,7 +263,7 @@ v1.2.4 README 第 9 节记录的两个冷复位现场（15:12 / 16:49）已由�
 LKM 层拦下：真机 150 轮 cgroup/USER_NS 定向压测 + 停容器 30 秒异步释放观测，**0 Oops、0 冷复位**，
 防护计数 3119 次。上游根治补丁（内核侧 3 hunk：`CSS_RELEASED` 不入 backlog + 两处 NULL 防护）
 已随 `patches/0005` 一并附上（含 `src/userns/live-rstat.c` 的 LKM 转录实现），供
-`@ayya7128` 评估合入内核源码树。
+`@ayyy7128` 评估合入内核源码树。
 
 **结论：从 v1.2.5 起，该缺陷在本模块场景下不再导致冷复位；如见 `rstat guard` 告警请上报计数与日志。**
 

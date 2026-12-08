@@ -1,6 +1,6 @@
 # 变更日志 / CHANGELOG
 
-**Authors: PECABOO & @ayya7128**
+**Authors: PECABOO & @ayyy7128**
 
 记录玄戒 O1 Droidspaces 免刷 boot 内核模块工程从 `v1.2.0`（稳定档基线）到 `v1.2.5`（防砖增强档正式封版）的完整演进。
 所有版本均在真机（原厂 `boot_b`，`panic_on_oops=1` 不作弊）上验证。
