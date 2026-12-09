@@ -36,7 +36,7 @@
   `antibrick/modules/userns/etc/preflight.conf` 后再安装，否则 Gate 2 预检会
   **fail closed 拒绝安装/加载**（这是防砖设计的有意行为，不是 bug）。
 - 仓库提供两个发布档：
-  - **`v1.2.6-antibrick`**（前序已发 Release 为 `v1.2.5-antibrick`）：USER_NS 增强档（防砖增强，35/35 全绿 + 内核层原生根治 systemd 259 `233/RUNTIME_DIRECTORY`）；
+  - **`v1.2.6-antibrick`**：USER_NS 增强档（防砖增强，35/35 全绿 + 内核层原生根治 systemd 259 `233/RUNTIME_DIRECTORY`）；
   - **`stable-v1.2.0-antibrick`**：稳定档（只补 Docker / 容器网络，求稳）。
 
 > [!WARNING]
@@ -147,8 +147,8 @@
 1. 确认 KernelSU 已就位（免刷 boot / 锁 BL 临时 root 方案均可），`uname -r` 与第 1 节内核版本**逐字匹配**；
 2. 若装过稳定档 `xring_o1_droidspaces`（v1.2.0），**必须先禁用它**（单后端规则）；
 3. KernelSU 管理器 →「模块」→「从本地安装」→ 选 Release 里的
-   `xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip`（若尚未发布 v1.2.6 Release，可暂用已发布的
-   `v1.2.5-antibrick`；稳定档对应 `xring-o1-droidspaces-stable-v1.2.0-antibrick.zip`）。
+   `xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip`（稳定档对应
+   `xring-o1-droidspaces-stable-v1.2.0-antibrick.zip`）。
    安装器先跑预检（**不加载任何内核模块**），逐字节校验全部 `.ko`，不通过会直接中止；
 4. 安装完成后按 KernelSU 模块更新机制要求**重启一次**让模块生效（这一步由 KernelSU 发起，不是模块脚本）。
 
@@ -208,19 +208,18 @@ rstat 防护是**拦截而非根治**——底层生命周期竞争仍需上游�
 <a id="7-产物与校验"></a>
 ## 7. 产物与校验
 
-预编译 `.zip` / `.ko` **不进 git**，统一发布在 GitHub Release。当前源码树已升级至 **`v1.2.6-antibrick`**
-（真机验收通过，核心载荷 `droidspaces-ns-o1-fuse-pidref-v35-current.ko` SHA-256
-`4035fd1cb95e974abaffeedc9a6b66c06d53c03a2596a22a918e6c4fe16ad103`，正式 Release 待发布）；
-当前 GitHub Release 在线资产为 [`v1.2.5-antibrick`](https://github.com/PECABOO/XringO1-Droidspaces-LKM/releases/tag/v1.2.5-antibrick)：
+预编译 `.zip` / `.ko` **不进 git**，统一发布在 GitHub Release
+[`v1.2.6-antibrick`](https://github.com/PECABOO/XringO1-Droidspaces-LKM/releases/tag/v1.2.6-antibrick)
+（历史版本 [`v1.2.5-antibrick`](https://github.com/PECABOO/XringO1-Droidspaces-LKM/releases/tag/v1.2.5-antibrick) 亦保留在线）：
 
 | 资产 | SHA-256 |
 |---|---|
-| `xring-o1-droidspaces-userns-v35-v1.2.5-antibrick.zip` | `7d95ab5009f131c98287630c09b82f62e2673bff2f899326d31ca41d6e3b356e` |
-| `xring-o1-droidspaces-userns-v35-v1.2.5-antibrick.zip.sha256` | （`sha256sum -c` 可直接校验上一行） |
+| `xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip` | `2ad3d5bd6c9fc31f3ff146f7e52901d7ee383888aac9c64f53128d52211f03a3` |
+| `xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip.sha256` | `ba08bdeaec060851d3b8333ba752de8c4308654133e80ca624ef19fb7d4a7fcf`（`sha256sum -c` 可直接校验上一行） |
 | `xring-o1-droidspaces-stable-v1.2.0-antibrick.zip` | `3d5abc2a5d339bb307ce5e2fc438d4c35287e14f40989d509e45c5a988ba3e44` |
-| `xring-o1-droidspaces-userns-v1.2.5-release-bundle.zip` | `587ebaca828c803752a8f62c505057b6feb0d3e509cfe916382d36632d613c32` |
+| `xring-o1-droidspaces-userns-v1.2.6-release-bundle.zip` | `2f0733f4b180959b2c36d7cca9098c0b4ec788726ac70d29edd126ffcd88de42` |
 
-> 注：Release 页**不提供**单独的 `SHA256SUMS` 资产，各资产哈希以本表与 Release 正文为准。
+> 注：核心载荷 `droidspaces-ns-o1-fuse-pidref-v35-current.ko` SHA-256 为 `4035fd1cb95e974abaffeedc9a6b66c06d53c03a2596a22a918e6c4fe16ad103`。Release 页**不提供**单独的 `SHA256SUMS` 资产，各资产哈希以本表与 Release 正文为准。
 
 正式载荷以 `-ffile-prefix-map` 重映射编译（DWARF/`__FILE__` 构建机路径全部替换为 `/ds-v35-build`），
 正式包字节可复现（固定 ZIP 时间戳构建，二次构建逐字节一致）。
@@ -347,7 +346,7 @@ with a full **antibrick safety framework** built in.
   until then Gate 2 fails closed and refuses to install / load (deliberate
   antibrick behaviour, not a bug).
 - Two release tiers are provided:
-  - **`v1.2.6-antibrick`** (previous published Release: `v1.2.5-antibrick`) — USER_NS enhanced tier (full 35/35 capability check + kernel-level fix for systemd 259 `233/RUNTIME_DIRECTORY`);
+  - **`v1.2.6-antibrick`** — USER_NS enhanced tier (full 35/35 capability check + kernel-level fix for systemd 259 `233/RUNTIME_DIRECTORY`);
   - **`stable-v1.2.0-antibrick`** — stable tier (Docker / container networking only).
 
 > [!WARNING]
@@ -474,9 +473,8 @@ Four layers, working together:
 2. If the stable tier `xring_o1_droidspaces` (v1.2.0) is installed, **disable it first**
    (single-backend rule);
 3. KernelSU manager → "Modules" → "Install from storage" → pick
-   `xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip` from the Release (or the published
-   `v1.2.5-antibrick` until the v1.2.6 Release is uploaded; stable tier:
-   `xring-o1-droidspaces-stable-v1.2.0-antibrick.zip`).
+   `xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip` from the Release
+   (stable tier: `xring-o1-droidspaces-stable-v1.2.0-antibrick.zip`).
    The installer runs preflight first (**no kernel modules are loaded**) and byte-verifies every
    `.ko`, aborting on any mismatch;
 4. Reboot once after installation as required by KernelSU's module update mechanism
@@ -546,21 +544,18 @@ fix (see the kernel-side hunks in `patches/0005`).
 <a id="7-artifacts--verification"></a>
 ## 7. Artifacts & Verification
 
-Prebuilt `.zip` / `.ko` artifacts **never enter git**; they are published on GitHub Releases.
-The source tree now targets **`v1.2.6-antibrick`** (verified on-device; core payload
-`droidspaces-ns-o1-fuse-pidref-v35-current.ko` SHA-256
-`4035fd1cb95e974abaffeedc9a6b66c06d53c03a2596a22a918e6c4fe16ad103`; formal Release pending).
-The currently published GitHub Release is [`v1.2.5-antibrick`](https://github.com/PECABOO/XringO1-Droidspaces-LKM/releases/tag/v1.2.5-antibrick):
+Prebuilt `.zip` / `.ko` artifacts **never enter git**; they are published on the GitHub Release
+[`v1.2.6-antibrick`](https://github.com/PECABOO/XringO1-Droidspaces-LKM/releases/tag/v1.2.6-antibrick)
+(the previous [`v1.2.5-antibrick`](https://github.com/PECABOO/XringO1-Droidspaces-LKM/releases/tag/v1.2.5-antibrick) Release remains online):
 
 | Asset | SHA-256 |
 |---|---|
-| `xring-o1-droidspaces-userns-v35-v1.2.5-antibrick.zip` | `7d95ab5009f131c98287630c09b82f62e2673bff2f899326d31ca41d6e3b356e` |
-| `xring-o1-droidspaces-userns-v35-v1.2.5-antibrick.zip.sha256` | (run `sha256sum -c` against the row above) |
+| `xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip` | `2ad3d5bd6c9fc31f3ff146f7e52901d7ee383888aac9c64f53128d52211f03a3` |
+| `xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip.sha256` | `ba08bdeaec060851d3b8333ba752de8c4308654133e80ca624ef19fb7d4a7fcf` (run `sha256sum -c` against the row above) |
 | `xring-o1-droidspaces-stable-v1.2.0-antibrick.zip` | `3d5abc2a5d339bb307ce5e2fc438d4c35287e14f40989d509e45c5a988ba3e44` |
-| `xring-o1-droidspaces-userns-v1.2.5-release-bundle.zip` | `587ebaca828c803752a8f62c505057b6feb0d3e509cfe916382d36632d613c32` |
+| `xring-o1-droidspaces-userns-v1.2.6-release-bundle.zip` | `2f0733f4b180959b2c36d7cca9098c0b4ec788726ac70d29edd126ffcd88de42` |
 
-> Note: the Release page does **not** publish a separate `SHA256SUMS` asset — the per-asset
-> digests above (matching the Release body) are authoritative.
+> Note: core payload `droidspaces-ns-o1-fuse-pidref-v35-current.ko` SHA-256 is `4035fd1cb95e974abaffeedc9a6b66c06d53c03a2596a22a918e6c4fe16ad103`. The Release page does **not** publish a separate `SHA256SUMS` asset — the per-asset digests above (matching the Release body) are authoritative.
 
 The formal payloads are compiled with `-ffile-prefix-map` (all build-machine paths in
 DWARF/`__FILE__` remapped to `/ds-v35-build`), and the formal packages are byte-reproducible

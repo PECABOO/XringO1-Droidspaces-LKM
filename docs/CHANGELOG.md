@@ -115,7 +115,8 @@
 
 | 版本 | 资产 |
 |---|---|
-| `v1.2.6-antibrick` | `xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip`（载荷 `.ko` `4035fd1c…ad103`，源码/补丁 `patches/0006` 已入仓并真机验收，待正式发布至 Release） |
+| [`v1.2.6-antibrick`](https://github.com/PECABOO/XringO1-Droidspaces-LKM/releases/tag/v1.2.6-antibrick) | `xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip`（`2ad3d5bd…1f03a3`）+ `.sha256`（`ba08bdea…d4a7fcf`） |
+| [`v1.2.6-antibrick`](https://github.com/PECABOO/XringO1-Droidspaces-LKM/releases/tag/v1.2.6-antibrick) | `xring-o1-droidspaces-userns-v1.2.6-release-bundle.zip`（`2f0733f4…d88de42`，可直接转发的完整包） |
 | `v1.2.5-antibrick` | `xring-o1-droidspaces-userns-v35-v1.2.5-antibrick.zip`（`7d95ab50…b356e`）+ `.sha256` |
 | `v1.2.5-antibrick` | `xring-o1-droidspaces-userns-v1.2.5-release-bundle.zip`（可直接转发的完整包） |
 | `stable-v1.2.0-antibrick` | `xring-o1-droidspaces-stable-v1.2.0-antibrick.zip`（`3d5abc2a…ba3e44`） |
