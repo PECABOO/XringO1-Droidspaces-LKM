@@ -82,7 +82,7 @@
 | 定位 | 零 USER_NS、仅 15 个内核 hook、开机自动加载，**求稳** | 补齐 USER_NS / PID / IPC，**求全**（35/35）+ **rstat 防护** + **`PIDFD_GET_USER_NAMESPACE`** |
 | 载荷 | `droid_lkm` + 3 个辅助 `.ko`（4 件套，与 `v1.2.0` 逐字节一致） | `droidspaces_ns` + 4 个辅助 `.ko`（5 件套） |
 | 能力自检 | 34/35（无 USER_NS / `bwrap`） | **35/35 = 100%** |
-| 容器桌面 | **可跑 GNOME 50 + Native Panfrost**（全新 systemd 259 / Ubuntu 26.04 容器需运行内置 `bin/ds-fix-container-systemd <容器名>` 一次） | **GNOME 50 + Native Panfrost 已真机点亮，systemd 259 免 drop-in 冷启零 `233`** |
+| 容器桌面 | **可跑 GNOME 50 + Native Panfrost** | **GNOME 50 + Native Panfrost 已真机点亮，systemd 259 免 drop-in 冷启零 `233`** |
 | rstat 崩溃 | 无 `USER_NS` 边界，日常稳定；无 LKM 层 rstat hook | **LKM 层拦截 + 计数，不冷复位**（`patches/0005`） |
 | 互斥 | `ds-preflight` Gate 7 双向互斥；**两档不可同时启用**（单后端规则） | 同左 |
 | 防砖框架 | 同一套哨兵 / 熔断（开机 `service` 阶段自动加载，**无 `action.sh`**，自带 `bin/ds-guard` 与 `bin/ds-fix-container-systemd`） | 同一套哨兵 / 熔断 + 三态 `action.sh`（默认 `mode=l0`，需手动点「运行」激活） |
@@ -181,10 +181,8 @@ su -c "dmesg | grep 'rstat guard'"
 - **黑屏 / 异常后取证**：冷复位后从 `/data/vendor/diag/last_kmsg` 取上一次内核日志，
   连同 `dmesg` 与 `rstat guard` 计数一并上报；`ds-guard breaker.log` 记录熔断原因；
 - **容器 systemd `233/RUNTIME_DIRECTORY`**：
-  - **增强档 `v1.2.6`**：已在内核层原生根治，新容器无需任何额外操作；此前在 `v1.2.5` 打过 drop-in 的旧容器可执行
+  - ** `v1.2.6`**：已在内核层原生根治，新容器无需任何额外操作；此前在 `v1.2.5` 打过 drop-in 的旧容器可执行
     `sh /data/adb/modules/xring_o1_droidspaces_userns/bin/ds-fix-container-systemd <容器名> --revert` 清理旧文件并重启容器；
-  - **稳定档 `stable-nouserns-v1.2.6`**：因不含 `USER_NS` 补丁，全新 Ubuntu 26.04（systemd 259）容器首次启动前/后需执行一次
-    `sh /data/adb/modules/xring_o1_droidspaces/bin/ds-fix-container-systemd <容器名>`（幂等，`--revert` 可撤销）；
 - **横屏**：宿主 `settings put system accelerometer_rotation 0` +
   `settings put system user_rotation 1`（用完建议还原）；
 - **卸载**：KernelSU 里移除模块即可，`uninstall.sh` 清理哨兵目录；
@@ -399,7 +397,7 @@ All 5 payloads are **byte-for-byte SHA-256 verified** at install time and before
 | Positioning | No USER_NS, only 15 kernel hooks, auto-loads at boot — **stability first** | USER_NS / PID / IPC complete — **full 35/35** + **rstat guard** + **`PIDFD_GET_USER_NAMESPACE`** |
 | Payloads | `droid_lkm` + 3 helper `.ko` (4-piece set, byte-identical to `v1.2.0`) | `droidspaces_ns` + 4 helper `.ko` (5-piece set) |
 | Capability check | 34/35 (no USER_NS / `bwrap`) | **35/35 = 100%** |
-| Container desktop | **GNOME 50 + Native Panfrost verified on device** (fresh systemd 259 / Ubuntu 26.04 containers run bundled `bin/ds-fix-container-systemd <container>` once) | **GNOME 50 + Native Panfrost verified on device; systemd 259 cold-boots with 0 drop-ins & 0 `233` errors** |
+| Container desktop | **GNOME 50 + Native Panfrost verified on device**  | **GNOME 50 + Native Panfrost verified on device; systemd 259 cold-boots with 0 drop-ins & 0 `233` errors** |
 | rstat crash | No USER_NS boundary; no LKM-level rstat hook | **LKM-level interception + counting, no cold reset** (`patches/0005`) |
 | Mutual exclusion | `ds-preflight` Gate 7 bidirectional; **the two tiers cannot be enabled simultaneously** (single-backend rule) | Same |
 | Antibrick framework | Same sentinel / breaker (auto-loads in `service` stage, **no `action.sh`**, ships `bin/ds-guard` & `bin/ds-fix-container-systemd`) | Same sentinel / breaker plus tri-state `action.sh` (default `mode=l0`, manual tap "Run") |
@@ -515,11 +513,9 @@ counted, and released safely at the LKM layer.
   from `/data/vendor/diag/last_kmsg` and report it together with `dmesg` and the `rstat guard`
   counters; `ds-guard breaker.log` records breaker causes;
 - **Container systemd `233/RUNTIME_DIRECTORY`**:
-  - **Enhanced tier `v1.2.6`**: fixed natively in the kernel — new containers need no manual workaround;
+  - **`v1.2.6`**: fixed natively in the kernel — new containers need no manual workaround;
     containers previously patched under `v1.2.5` can run
     `sh /data/adb/modules/xring_o1_droidspaces_userns/bin/ds-fix-container-systemd <container> --revert` and restart;
-  - **Stable tier `stable-nouserns-v1.2.6`**: since it ships no `USER_NS` patch, run
-    `sh /data/adb/modules/xring_o1_droidspaces/bin/ds-fix-container-systemd <container>` once on fresh Ubuntu 26.04 (systemd 259) containers (idempotent, `--revert` to undo);
 - **Landscape**: on the host, `settings put system accelerometer_rotation 0` +
   `settings put system user_rotation 1` (restore afterwards);
 - **Uninstall**: remove the module in KernelSU; `uninstall.sh` cleans the sentinel directories.
