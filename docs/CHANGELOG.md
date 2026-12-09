@@ -2,10 +2,31 @@
 
 **Authors: PECABOO & @ayyy7128**
 
-记录玄戒 O1 Droidspaces 免刷 boot 内核模块工程从 `v1.2.0`（稳定档基线）到 `v1.2.5`（防砖增强档正式封版）的完整演进。
+记录玄戒 O1 Droidspaces 免刷 boot 内核模块工程从 `v1.2.0`（稳定档基线）到 `v1.2.6`（防砖增强档）的完整演进。
 所有版本均在真机（原厂 `boot_b`，`panic_on_oops=1` 不作弊）上验证。
 
 ---
+
+## v1.2.6-antibrick（2026-12-09，内核层根治 systemd 259 `233/RUNTIME_DIRECTORY`）
+
+**里程碑**：在 LKM 内核层放行 `PIDFD_GET_USER_NAMESPACE`（cmd 9），彻底消除 Ubuntu 26.04 / systemd 259 容器内所有 `RuntimeDirectory=` / `StateDirectory=` / `CacheDirectory=` / `LogsDirectory=` / `ConfigurationDirectory=` unit 的 `status=233/RUNTIME_DIRECTORY` 报错，官方上游 rootfs 开箱即用，**不再需要手动执行 `ds-fix-container-systemd`**。
+
+- **根治补丁（`patches/0006-userns-pidfd-get-user-namespace.patch`，`-p1 -F0` 零 fuzz）**
+  - 根因：systemd v259 `setup_exec_directory()` → `is_idmapping_supported()` → `pidfd_get_namespace(pidfd, PIDFD_GET_USER_NAMESPACE)`。原厂 `CONFIG_USER_NS=n` 内核返回 `-EOPNOTSUPP`，systemd 显式将其翻译为 `-ENOPKG`，不满足 `ERRNO_IS_NEG_NOT_SUPPORTED()` 判据，导致 `/proc/<pid>/ns/user` 回退分支根本不触发；
+  - `src/port618/pidfd.c` 两处最小改动（均包裹在 `#ifdef DS_USERNS_LIVE` 下，非 USERNS 构建指令流零变化）：
+    1. 将 `PIDFD_GET_USER_NAMESPACE`（cmd 9）纳入 `ds_pidfd_ioctl()` 拦截集合（反汇编分发掩码由 `0x19` 增至 `0x99`，仅新增 bit 7）；
+    2. 对已有 `case PIDFD_GET_USER_NAMESPACE:` 的 `get_user_ns()` 返回值增加 NULL 守卫，防止归一化失败时 `to_ns_common(NULL)`（非零偏移 `+0xd8`）击穿末尾 `!ns_common` 保护。
+  - **静态与安全门禁**：`0 error / 0 warning`；`__kcfi_typeid_ds_pidfd_ioctl`（`0x2af6cdbb`）、全部 189 个 kCFI typeid、744 个导入符号、`vermagic` 与 `v1.2.5` 完全一致；DWARF 与字符串宿主路径泄漏 0/0（补齐 `KCFLAGS` 与 `KAFLAGS` 前缀映射）；`ds-preflight` 8/8 闸门 `RESULT: OK`。
+- **真机全链路实测（原厂 `boot_b`，`panic_on_oops=1`）**：
+  - `ksud module install` 刷入实验包重启后，`v1.2.6` 载荷（SHA-256 `4035fd1c…ad103`）通过 30 s 宽限后 L0 预检并干净卸载（`entry preflight passed: 155 functions`）；
+  - `ds-userns-on` 一次载入 5/5 模块（`stop_machine transaction returned 0`），`droidspaces check` **35/35 = 100%**；
+  - 容器内对 PID 1 调用 `ioctl(pidfd, 0xff09, 0)` 返回有效 userns fd、`NS_GET_NSTYPE=0x10000000`（`CLONE_NEWUSER`）、`owner=0`，连续 50 次开/关无异常；`unshare -Ur` 子 userns 连续 20 次开/关无异常；
+  - 新建无任何 drop-in 的 5 目录探针 unit（同时声明 `Runtime/State/Cache/Logs/ConfigurationDirectory=`）直接 `ActiveState=active / Result=success / ExecMainStatus=0`；
+  - 执行 `ds-fix-container-systemd ubuntu2604 --revert`（彻底移除旧版 15 个 drop-in 与 tmpfiles）并冷重启容器：`DROPIN_COUNT=0`、`TMPFILES_EXISTS=NO`、`systemctl --failed` 为 **0 units**、`journalctl -b` 零 `233/RUNTIME_DIRECTORY` / `238/STATE_DIRECTORY` / `Package not installed` 报错，原有全部 15 个依赖执行目录的系统服务均 `Result=success ExecMainStatus=0`；
+  - `dmesg` 真实 `CFI failure` / `Oops` / `BUG:` / `gpu fault` / `0xc070803a` / `sync_file` AVC / `segfault` / `oom` **全 0**，`rstat guard` 正常拦截 935 次 `pos_released_css`（`oops suppressed`）。
+- 载荷 `droidspaces-ns-o1-fuse-pidref-v35-current.ko` SHA-256 `4035fd1cb95e974abaffeedc9a6b66c06d53c03a2596a22a918e6c4fe16ad103`（11,703,144 B）。
+- `bin/ds-fix-container-systemd` 继续保留在模块内作为回退手段与旧容器 `--revert` 清理工具。
+- 已知说明：本次构建环境未装 `pahole`，未单独重生成旁路 `module.btf`；ABI 一致性由 744 导入符号全等 + 189 kCFI typeid 全等 + 反汇编结构体偏移（`0x900`/`0x90`/`0xd8`）三重证据验证。
 
 ## v1.2.5-antibrick（2026-12-08，正式封版）
 
@@ -94,6 +115,7 @@
 
 | 版本 | 资产 |
 |---|---|
+| `v1.2.6-antibrick` | `xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip`（载荷 `.ko` `4035fd1c…ad103`，源码/补丁 `patches/0006` 已入仓并真机验收，待正式发布至 Release） |
 | `v1.2.5-antibrick` | `xring-o1-droidspaces-userns-v35-v1.2.5-antibrick.zip`（`7d95ab50…b356e`）+ `.sha256` |
 | `v1.2.5-antibrick` | `xring-o1-droidspaces-userns-v1.2.5-release-bundle.zip`（可直接转发的完整包） |
 | `stable-v1.2.0-antibrick` | `xring-o1-droidspaces-stable-v1.2.0-antibrick.zip`（`3d5abc2a…ba3e44`） |

@@ -1,6 +1,6 @@
 <a id="top"></a>
 
-# 玄戒 O1 Droidspaces 免刷 boot 内核模块（防砖增强档 v1.2.5 / 稳定档 v1.2.0）
+# 玄戒 O1 Droidspaces 免刷 boot 内核模块（防砖增强档 v1.2.6 / 稳定档 v1.2.0）
 
 **[English Version / 跳转英文版](#english)**
 
@@ -36,7 +36,7 @@
   `antibrick/modules/userns/etc/preflight.conf` 后再安装，否则 Gate 2 预检会
   **fail closed 拒绝安装/加载**（这是防砖设计的有意行为，不是 bug）。
 - 仓库提供两个发布档：
-  - **`v1.2.5-antibrick`**：USER_NS 增强档（防砖增强，35/35 全绿）；
+  - **`v1.2.6-antibrick`**（前序已发 Release 为 `v1.2.5-antibrick`）：USER_NS 增强档（防砖增强，35/35 全绿 + 内核层原生根治 systemd 259 `233/RUNTIME_DIRECTORY`）；
   - **`stable-v1.2.0-antibrick`**：稳定档（只补 Docker / 容器网络，求稳）。
 
 > [!WARNING]
@@ -51,8 +51,8 @@
 | 成果 | 状态 |
 |---|---|
 | 原厂 Android 17 / GKI `6.18.21` 内核，免刷 `boot` / `init_boot`，锁 BL 临时 root 可用 | ✅ |
-| `droidspaces check` **35/35 = 100%**（USER_NS 增强档 v1.2.5） | ✅ |
-| **真 USER_NS**：`unshare -Ur`、`bwrap --unshare-user`、容器内 `systemd` 全实证 | ✅ |
+| `droidspaces check` **35/35 = 100%**（USER_NS 增强档 v1.2.6） | ✅ |
+| **真 USER_NS**：`unshare -Ur`、`bwrap --unshare-user`、容器内 `systemd`（无 drop-in 零 `233/RUNTIME_DIRECTORY`）全实证 | ✅ |
 | **GNOME 50 横屏桌面**（mutter 50.1 / `wayland-0`，3200×2136） | ✅ |
 | **Native Gallium Panfrost**（`libgallium-26.3.0` 直驱 kbase，GPU 加速桌面） | ✅ |
 | **120 轮压测 0 Oops / 0 CFI failure / 0 冷复位**（cgroup + USER_NS 定向压测 + 30 批容器侧 churn） | ✅ |
@@ -64,7 +64,7 @@
 
 | 顺序 | 载荷 | 作用 | 备注 |
 |---|---|---|---|
-| 1 | `droidspaces-ns-o1-fuse-pidref-v35-current.ko` | USER_NS 核心（PID/IPC/USER ns）+ **v1.2.5 rstat NULL 防护** | `activate=1` 后无法 `rmmod`，只能重启释放 |
+| 1 | `droidspaces-ns-o1-fuse-pidref-v35-current.ko` | USER_NS 核心（PID/IPC/USER ns）+ **`rstat` NULL 防护** + **`v1.2.6` `PIDFD_GET_USER_NAMESPACE`** | `activate=1` 后无法 `rmmod`，只能重启释放 |
 | 2 | `ds_xt_addrtype-kallrecon-g284-diag.ko` | Docker legacy `addrtype` | |
 | 3 | `ds_ip6table_nat.ko` | IPv6 NAT（`--net=nat` IPv6） | |
 | 4 | `ds_devtmpfs.ko` | devtmpfs / 硬件直通模式 | `[permanent]`：载入后 `rmmod` 无效 |
@@ -75,19 +75,19 @@
 ---
 
 <a id="3-双档对比"></a>
-## 3. 双档对比：`v1.2.5-antibrick` vs `stable-v1.2.0-antibrick`
+## 3. 双档对比：`v1.2.6-antibrick` vs `stable-v1.2.0-antibrick`
 
-| | 稳定档 `xring_o1_droidspaces`（`stable-v1.2.0-antibrick`） | 防砖增强档 `xring_o1_droidspaces_userns`（`v1.2.5-antibrick`） |
+| | 稳定档 `xring_o1_droidspaces`（`stable-v1.2.0-antibrick`） | 防砖增强档 `xring_o1_droidspaces_userns`（`v1.2.6-antibrick`） |
 |---|---|---|
-| 定位 | 只补 Docker / 容器网络，**求稳** | 补齐 USER_NS / PID / IPC，**求全**（35/35）+ **rstat 防护** |
+| 定位 | 只补 Docker / 容器网络，**求稳** | 补齐 USER_NS / PID / IPC，**求全**（35/35）+ **rstat 防护** + **`PIDFD_GET_USER_NAMESPACE`** |
 | 载荷 | `droid_lkm` + 3 个辅助 `.ko`（4 件套） | `droidspaces_ns` + 4 个辅助 `.ko`（5 件套） |
 | 能力自检 | 部分（无 USER_NS） | **35/35 = 100%** |
-| 容器桌面 | systemd 起不来 | **GNOME 50 + Native Panfrost 已真机点亮** |
+| 容器桌面 | systemd 起不来 | **GNOME 50 + Native Panfrost 已真机点亮，systemd 259 免 drop-in 冷启零 `233`** |
 | rstat 崩溃 | 同样会冷复位（无防护） | **LKM 层拦截 + 计数，不冷复位**（`patches/0005`） |
 | 互斥 | `ds-preflight` Gate 7 双向互斥；**两档不可同时启用**（单后端规则） | 同左 |
 | 防砖框架 | 同一套哨兵 / 熔断（**无 `action.sh`**，「运行」按钮入口仅增强档有） | 同一套哨兵 / 熔断 + 三态 `action.sh` |
 
-**选型建议**：只跑 Docker / 网络容器 → 稳定档；要真 USER_NS、bwrap、容器桌面 → **v1.2.5 增强档**。
+**选型建议**：只跑 Docker / 网络容器 → 稳定档；要真 USER_NS、bwrap、容器桌面 → **v1.2.6 增强档**。
 
 ---
 
@@ -114,9 +114,13 @@
 <a id="5-关键技术突破"></a>
 ## 5. 关键技术突破
 
-- **`233/RUNTIME_DIRECTORY` 修复**（`bin/ds-fix-container-systemd`）：
-  容器内 systemd unit 大量失败（`Failed to set up special execution directory in /run: Package not installed`），
-  纯容器侧 drop-in + tmpfiles 片段修复，幂等可逆（`--revert`），零内核改动；
+- **`patches/0006`：`ds_pidfd_ioctl()` 放行 `PIDFD_GET_USER_NAMESPACE`（`v1.2.6` 内核层根治 `233/RUNTIME_DIRECTORY`）**：
+  原厂 `CONFIG_USER_NS=n` 内核让 `ioctl(pidfd, PIDFD_GET_USER_NAMESPACE)` 返回 `-EOPNOTSUPP`，
+  systemd 259 将其翻译为 `-ENOPKG`（不触发 `/proc/<pid>/ns/user` 回退）导致所有含 `RuntimeDirectory=` 等指令的 unit 报 `status=233/RUNTIME_DIRECTORY`。
+  `patches/0006` 在 `#ifdef DS_USERNS_LIVE` 下将该 cmd 9 纳入 `ds_pidfd_ioctl()` 拦截集合（分发掩码 `0x19 → 0x99`，仅多 bit 7）
+  并为 `get_user_ns()` 增加 NULL 守卫（避免 `to_ns_common(NULL)` 非零偏移 `+0xd8` 击穿保护）；
+  真机撤销全部旧 drop-in 冷启实证 `systemctl --failed = 0`、零 `233`、官方上游 rootfs 开箱即用；
+  原容器侧工具 `bin/ds-fix-container-systemd` 仍保留作应急回退与旧容器 `--revert` 清理；
 - **`patches/0004`：6.18 kCFI typeid 感知 16 字节 `adrp` 桩**：
   根治"容器内进程一访问 `/proc/sys/user/*` 就整机冷复位"的 kCFI typeid 覆盖缺陷——
   20 字节打桩保留被 hook 函数自身的 `-4` typeid，`patch_limit(size) = size - 4`
@@ -143,8 +147,8 @@
 1. 确认 KernelSU 已就位（免刷 boot / 锁 BL 临时 root 方案均可），`uname -r` 与第 1 节内核版本**逐字匹配**；
 2. 若装过稳定档 `xring_o1_droidspaces`（v1.2.0），**必须先禁用它**（单后端规则）；
 3. KernelSU 管理器 →「模块」→「从本地安装」→ 选 Release 里的
-   `xring-o1-droidspaces-userns-v35-v1.2.5-antibrick.zip`（稳定档对应
-   `xring-o1-droidspaces-stable-v1.2.0-antibrick.zip`）。
+   `xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip`（若尚未发布 v1.2.6 Release，可暂用已发布的
+   `v1.2.5-antibrick`；稳定档对应 `xring-o1-droidspaces-stable-v1.2.0-antibrick.zip`）。
    安装器先跑预检（**不加载任何内核模块**），逐字节校验全部 `.ko`，不通过会直接中止；
 4. 安装完成后按 KernelSU 模块更新机制要求**重启一次**让模块生效（这一步由 KernelSU 发起，不是模块脚本）。
 
@@ -177,7 +181,8 @@ su -c "dmesg | grep 'rstat guard'"
 - **黑屏 / 异常后取证**：冷复位后从 `/data/vendor/diag/last_kmsg` 取上一次内核日志，
   连同 `dmesg` 与 `rstat guard` 计数一并上报；`ds-guard breaker.log` 记录熔断原因；
 - **容器 systemd `233/RUNTIME_DIRECTORY`**：
-  `sh $M/bin/ds-fix-container-systemd ubuntu2604`（幂等，`--revert` 可撤销）；
+  **`v1.2.6` 已在内核层原生根治**，新容器无需任何额外操作；此前在 `v1.2.5` 打过 drop-in 的旧容器可执行
+  `sh $M/bin/ds-fix-container-systemd <容器名> --revert` 清理旧文件并重启容器（该脚本仍保留作回退手段）；
 - **横屏**：宿主 `settings put system accelerometer_rotation 0` +
   `settings put system user_rotation 1`（用完建议还原）；
 - **卸载**：KernelSU 里移除模块即可，`uninstall.sh` 清理哨兵目录；
@@ -203,8 +208,10 @@ rstat 防护是**拦截而非根治**——底层生命周期竞争仍需上游�
 <a id="7-产物与校验"></a>
 ## 7. 产物与校验
 
-预编译 `.zip` / `.ko` **不进 git**，统一发布在 GitHub Release
-[`v1.2.5-antibrick`](https://github.com/PECABOO/XringO1-Droidspaces-LKM/releases/tag/v1.2.5-antibrick)：
+预编译 `.zip` / `.ko` **不进 git**，统一发布在 GitHub Release。当前源码树已升级至 **`v1.2.6-antibrick`**
+（真机验收通过，核心载荷 `droidspaces-ns-o1-fuse-pidref-v35-current.ko` SHA-256
+`4035fd1cb95e974abaffeedc9a6b66c06d53c03a2596a22a918e6c4fe16ad103`，正式 Release 待发布）；
+当前 GitHub Release 在线资产为 [`v1.2.5-antibrick`](https://github.com/PECABOO/XringO1-Droidspaces-LKM/releases/tag/v1.2.5-antibrick)：
 
 | 资产 | SHA-256 |
 |---|---|
@@ -222,8 +229,8 @@ rstat 防护是**拦截而非根治**——底层生命周期竞争仍需上游�
 
 - **来源**：USER_NS v35 载荷移植自上游 [Shikochin/Droidspaces-LKM](https://github.com/Shikochin/Droidspaces-LKM)
   （基线 commit `8c14b35ce353bf1ddab56150733854e3eb440d68`），针对玄戒 O1 原厂
-  Android 17 / GKI `6.18.21` 内核适配；本仓库的防砖 / kCFI / rstat 修复以
-  `patches/0001`–`patches/0005` 形式维护，可 `-p1 -F0` 零 fuzz 应用（0004 → 0005 可链式）。
+  Android 17 / GKI `6.18.21` 内核适配；本仓库的防砖 / kCFI / rstat / pidfd 修复以
+  `patches/0001`–`patches/0006` 形式维护，可 `-p1 -F0` 零 fuzz 应用（`0004 → 0005 → 0006` 可链式）。
 - **基线**：正式载荷在 `g284`（`…g284297031c53…`）真机上验证接受；`g1d099` 为白名单目标，
   但尚未录入 BTF 摘要（见第 1 节适用前提）。
 - **构建口径**：clang-21 工具链，`-ffile-prefix-map=$root=/ds-v35-build` 重映射
@@ -240,22 +247,24 @@ rstat 防护是**拦截而非根治**——底层生命周期竞争仍需上游�
 .
 ├── README.md                     # 本文件（先中文后英文）
 ├── LICENSE                       # GPL-2.0
-├── patches/                      # 上游回馈补丁（-p1 -F0 零 fuzz，0004 → 0005 可链式应用）
+├── patches/                      # 上游回馈补丁（-p1 -F0 零 fuzz，0004 → 0005 → 0006 可链式应用）
 │   ├── 0001-port618-droid-lkm-mutex.patch
 │   ├── 0002-userns-exit-guard-and-ipc-task-assert.patch
 │   ├── 0003-fix-load-all-manual.patch
 │   ├── 0004-port618-typeid-aware-16b-adrp-stub.patch
-│   └── 0005-userns-rstat-null-guard.patch
+│   ├── 0005-userns-rstat-null-guard.patch
+│   └── 0006-userns-pidfd-get-user-namespace.patch
 ├── antibrick/                    # 防砖模块工程（纯源码与脚本，无预编译二进制）
-│   ├── ds-preflight/             # 8 道预检闸门 C 源码 / Makefile / 测试
+│   ├── ds-preflight/             # 8 道预检闸门 C 源码 / Makefile / 测试（test-preflight.sh: 80 passed / 0 failed）
 │   ├── modules/stable/           # 稳定档 v1.2.0 模块脚本（customize/post-fs-data/service 等；无 action.sh，三态「运行」入口仅增强档有）
-│   ├── modules/userns/           # 增强档 v1.2.5 模块脚本 + bin/（ds-userns-on、ds-guard、ds-fix-container-systemd）
+│   ├── modules/userns/           # 增强档 v1.2.6 模块脚本 + bin/（ds-userns-on、ds-guard、ds-fix-container-systemd）
 │   ├── package-antibrick.py      # 打包器（隐私断言 + 零 reboot 断言 + 字节可复现）
-│   ├── test-antibrick.sh         # 单测套件：三档口径 —— ① fresh clone 离线自包含 176 passed / 9 skipped / 0 failed；② 外部 LKM 源码树在场、无 dist/ 产物 191 passed / 7 skipped / 0 failed；③ 封版全量（dist/ 产物 + 预编译 .ko + 外部源码树齐全）201 passed / 0 failed（v1.2.5 封版快照；本仓新增用例后当前树的全量口径用例数 ≥201）。SKIP＝该环境项不在场，不计 FAIL、不影响退出码
+│   ├── test-antibrick.sh         # 单测套件（v1.2.6 实测口径）：① fresh clone 离线自包含 181 passed / 11 skipped / 0 failed；② 外部 LKM 源码树在场、无 dist/ 产物 201 passed / 8 skipped / 0 failed；③ 全量模式（含 dist/ 与预编译 .ko，v1.2.5 封版快照为 201 passed / 0 failed，v1.2.6 新增 0006 与元数据校验后总用例 ≥223）。SKIP＝该环境项不在场，不计 FAIL、不影响退出码
 │   └── tools/                    # audit-kcfi.py、ds-exec-directory-fix.sh
 └── docs/
-    ├── README-v1.2.5.md          # v1.2.5 正式封版说明
-    └── CHANGELOG.md              # v1.2.0 → v1.2.5 完整演进记录
+    ├── README-v1.2.6.md          # v1.2.6 升级说明与真机验证记录
+    ├── README-v1.2.5.md          # v1.2.5 历史封版说明
+    └── CHANGELOG.md              # v1.2.0 → v1.2.6 完整演进记录
 ```
 
 ---
@@ -268,7 +277,7 @@ rstat 防护是**拦截而非根治**——底层生命周期竞争仍需上游�
 | 贡献者 | 贡献 |
 |---|---|
 | **[@ayyy7128](https://github.com/ayyy7128)** | 玄戒 O1 6.18 `USER_NS` v35 LKM 移植与原始构建基线 |
-| **[PECABOO](https://github.com/PECABOO)** | 防黑砖架构、6.18 kCFI 16B `adrp` 桩修复（`patches/0004`）、`css_rstat_flush` 防护（`patches/0005`）、容器 systemd 适配与真机验证 |
+| **[PECABOO](https://github.com/PECABOO)** | 防黑砖架构、6.18 kCFI 16B `adrp` 桩修复（`patches/0004`）、`css_rstat_flush` 防护（`patches/0005`）、`PIDFD_GET_USER_NAMESPACE` 内核根治（`patches/0006`）与真机验证 |
 
 ### 9.2 生态基石
 
@@ -298,7 +307,7 @@ rstat 防护是**拦截而非根治**——底层生命周期竞争仍需上游�
 ---
 
 <a id="english"></a>
-# XRING O1 Droidspaces No-Flash-Boot Kernel Modules (Antibrick v1.2.5 / Stable v1.2.0)
+# XRING O1 Droidspaces No-Flash-Boot Kernel Modules (Antibrick v1.2.6 / Stable v1.2.0)
 
 **[中文版本 / Jump to Chinese](#top)**
 
@@ -338,7 +347,7 @@ with a full **antibrick safety framework** built in.
   until then Gate 2 fails closed and refuses to install / load (deliberate
   antibrick behaviour, not a bug).
 - Two release tiers are provided:
-  - **`v1.2.5-antibrick`** — USER_NS enhanced tier (full 35/35 capability check);
+  - **`v1.2.6-antibrick`** (previous published Release: `v1.2.5-antibrick`) — USER_NS enhanced tier (full 35/35 capability check + kernel-level fix for systemd 259 `233/RUNTIME_DIRECTORY`);
   - **`stable-v1.2.0-antibrick`** — stable tier (Docker / container networking only).
 
 > [!WARNING]
@@ -354,8 +363,8 @@ with a full **antibrick safety framework** built in.
 | Result | Status |
 |---|---|
 | Stock Android 17 / GKI `6.18.21` kernel, no `boot` / `init_boot` flash, works with locked-BL temporary root | ✅ |
-| `droidspaces check` **35/35 = 100%** (USER_NS tier v1.2.5) | ✅ |
-| **Real USER_NS**: `unshare -Ur`, `bwrap --unshare-user`, in-container `systemd` all verified | ✅ |
+| `droidspaces check` **35/35 = 100%** (USER_NS tier v1.2.6) | ✅ |
+| **Real USER_NS**: `unshare -Ur`, `bwrap --unshare-user`, in-container `systemd` (zero drop-in, zero `233/RUNTIME_DIRECTORY`) all verified | ✅ |
 | **GNOME 50 landscape desktop** (mutter 50.1 / `wayland-0`, 3200×2136) | ✅ |
 | **Native Gallium Panfrost** (`libgallium-26.3.0` driving kbase directly, GPU-accelerated desktop) | ✅ |
 | **120 stress rounds: 0 Oops / 0 CFI failures / 0 cold resets** (cgroup + USER_NS directed stress + 30 container-side churn batches) | ✅ |
@@ -368,7 +377,7 @@ This module restores those capabilities **at runtime** with 5 `.ko` payloads
 
 | Order | Payload | Purpose | Notes |
 |---|---|---|---|
-| 1 | `droidspaces-ns-o1-fuse-pidref-v35-current.ko` | USER_NS core (PID/IPC/USER ns) + **v1.2.5 rstat NULL guard** | cannot be `rmmod`'d after `activate=1`; reboot required to release |
+| 1 | `droidspaces-ns-o1-fuse-pidref-v35-current.ko` | USER_NS core (PID/IPC/USER ns) + **`rstat` NULL guard** + **`v1.2.6` `PIDFD_GET_USER_NAMESPACE`** | cannot be `rmmod`'d after `activate=1`; reboot required to release |
 | 2 | `ds_xt_addrtype-kallrecon-g284-diag.ko` | Docker legacy `addrtype` | |
 | 3 | `ds_ip6table_nat.ko` | IPv6 NAT (`--net=nat` IPv6) | |
 | 4 | `ds_devtmpfs.ko` | devtmpfs / hardware passthrough | `[permanent]`: cannot be `rmmod`'d once loaded |
@@ -380,20 +389,20 @@ All 5 payloads are **byte-for-byte SHA-256 verified** at install time and before
 ---
 
 <a id="3-tier-comparison"></a>
-## 3. Tier Comparison: `v1.2.5-antibrick` vs `stable-v1.2.0-antibrick`
+## 3. Tier Comparison: `v1.2.6-antibrick` vs `stable-v1.2.0-antibrick`
 
-| | Stable tier `xring_o1_droidspaces` (`stable-v1.2.0-antibrick`) | Enhanced tier `xring_o1_droidspaces_userns` (`v1.2.5-antibrick`) |
+| | Stable tier `xring_o1_droidspaces` (`stable-v1.2.0-antibrick`) | Enhanced tier `xring_o1_droidspaces_userns` (`v1.2.6-antibrick`) |
 |---|---|---|
-| Positioning | Docker / container networking only — **stability first** | USER_NS / PID / IPC complete — **full 35/35** + **rstat guard** |
+| Positioning | Docker / container networking only — **stability first** | USER_NS / PID / IPC complete — **full 35/35** + **rstat guard** + **`PIDFD_GET_USER_NAMESPACE`** |
 | Payloads | `droid_lkm` + 3 helper `.ko` (4-piece set) | `droidspaces_ns` + 4 helper `.ko` (5-piece set) |
 | Capability check | Partial (no USER_NS) | **35/35 = 100%** |
-| Container desktop | systemd cannot start | **GNOME 50 + Native Panfrost verified on device** |
+| Container desktop | systemd cannot start | **GNOME 50 + Native Panfrost verified on device; systemd 259 cold-boots with 0 drop-ins & 0 `233` errors** |
 | rstat crash | Same cold reset (no protection) | **LKM-level interception + counting, no cold reset** (`patches/0005`) |
 | Mutual exclusion | `ds-preflight` Gate 7 bidirectional; **the two tiers cannot be enabled simultaneously** (single-backend rule) | Same |
 | Antibrick framework | Same sentinel / breaker (**no `action.sh`** — the "Run" button entry is enhanced-tier only) | Same sentinel / breaker plus the tri-state `action.sh` |
 
 **Recommendation**: Docker / network containers only → stable tier; real USER_NS, bwrap,
-container desktop → **v1.2.5 enhanced tier**.
+container desktop → **v1.2.6 enhanced tier**.
 
 ---
 
@@ -423,10 +432,16 @@ Four layers, working together:
 <a id="5-key-technical-breakthroughs"></a>
 ## 5. Key Technical Breakthroughs
 
-- **`233/RUNTIME_DIRECTORY` fix** (`bin/ds-fix-container-systemd`):
-  in-container systemd units failing with `Failed to set up special execution directory in /run:
-  Package not installed` are repaired with a pure container-side drop-in + tmpfiles fragment —
-  idempotent, reversible (`--revert`), zero kernel changes;
+- **`patches/0006`: `PIDFD_GET_USER_NAMESPACE` in `ds_pidfd_ioctl()` (`v1.2.6` kernel-level fix for `233/RUNTIME_DIRECTORY`)**:
+  on the stock `CONFIG_USER_NS=n` kernel, `ioctl(pidfd, PIDFD_GET_USER_NAMESPACE)` returns
+  `-EOPNOTSUPP`, which systemd 259 translates to `-ENOPKG` (bypassing its `/proc/<pid>/ns/user`
+  fallback) and aborts every unit declaring `RuntimeDirectory=` and friends with
+  `status=233/RUNTIME_DIRECTORY`. `patches/0006` adds cmd 9 to `ds_pidfd_ioctl()`'s interception
+  set under `#ifdef DS_USERNS_LIVE` (dispatch mask `0x19 → 0x99`, adding only bit 7) and guards
+  `get_user_ns()` against NULL before `to_ns_common()` (preventing non-zero `+0xd8` offset from
+  defeating the `-EOPNOTSUPP` check). Verified on-device with all legacy drop-ins reverted:
+  cold-boot `systemctl --failed = 0`, zero `233` errors, stock upstream rootfs works out of the
+  box. `bin/ds-fix-container-systemd` remains bundled as a fallback and `--revert` cleanup helper;
 - **`patches/0004`: 6.18 kCFI typeid-aware 16-byte `adrp` stub**:
   fixes the cold reset triggered whenever an in-container process touched `/proc/sys/user/*`,
   caused by kCFI typeid clobbering — the 20-byte stub preserves the hooked function's own `-4`
@@ -459,8 +474,9 @@ Four layers, working together:
 2. If the stable tier `xring_o1_droidspaces` (v1.2.0) is installed, **disable it first**
    (single-backend rule);
 3. KernelSU manager → "Modules" → "Install from storage" → pick
-   `xring-o1-droidspaces-userns-v35-v1.2.5-antibrick.zip` from the Release
-   (stable tier: `xring-o1-droidspaces-stable-v1.2.0-antibrick.zip`).
+   `xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip` from the Release (or the published
+   `v1.2.5-antibrick` until the v1.2.6 Release is uploaded; stable tier:
+   `xring-o1-droidspaces-stable-v1.2.0-antibrick.zip`).
    The installer runs preflight first (**no kernel modules are loaded**) and byte-verifies every
    `.ko`, aborting on any mismatch;
 4. Reboot once after installation as required by KernelSU's module update mechanism
@@ -498,7 +514,10 @@ counted, and released safely at the LKM layer.
   from `/data/vendor/diag/last_kmsg` and report it together with `dmesg` and the `rstat guard`
   counters; `ds-guard breaker.log` records breaker causes;
 - **Container systemd `233/RUNTIME_DIRECTORY`**:
-  `sh $M/bin/ds-fix-container-systemd ubuntu2604` (idempotent, `--revert` to undo);
+  **fixed natively in the kernel since `v1.2.6`** — new containers need no manual workaround;
+  containers previously patched under `v1.2.5` can run
+  `sh $M/bin/ds-fix-container-systemd <container> --revert` and restart (the helper remains
+  bundled as a fallback);
 - **Landscape**: on the host, `settings put system accelerometer_rotation 0` +
   `settings put system user_rotation 1` (restore afterwards);
 - **Uninstall**: remove the module in KernelSU; `uninstall.sh` cleans the sentinel directories.
@@ -527,8 +546,11 @@ fix (see the kernel-side hunks in `patches/0005`).
 <a id="7-artifacts--verification"></a>
 ## 7. Artifacts & Verification
 
-Prebuilt `.zip` / `.ko` artifacts **never enter git**; they are published on the GitHub Release
-[`v1.2.5-antibrick`](https://github.com/PECABOO/XringO1-Droidspaces-LKM/releases/tag/v1.2.5-antibrick):
+Prebuilt `.zip` / `.ko` artifacts **never enter git**; they are published on GitHub Releases.
+The source tree now targets **`v1.2.6-antibrick`** (verified on-device; core payload
+`droidspaces-ns-o1-fuse-pidref-v35-current.ko` SHA-256
+`4035fd1cb95e974abaffeedc9a6b66c06d53c03a2596a22a918e6c4fe16ad103`; formal Release pending).
+The currently published GitHub Release is [`v1.2.5-antibrick`](https://github.com/PECABOO/XringO1-Droidspaces-LKM/releases/tag/v1.2.5-antibrick):
 
 | Asset | SHA-256 |
 |---|---|
@@ -549,9 +571,9 @@ DWARF/`__FILE__` remapped to `/ds-v35-build`), and the formal packages are byte-
 - **Source**: the USER_NS v35 payload is ported from upstream
   [Shikochin/Droidspaces-LKM](https://github.com/Shikochin/Droidspaces-LKM)
   (baseline commit `8c14b35ce353bf1ddab56150733854e3eb440d68`) and adapted for the
-  XRING O1 stock Android 17 / GKI `6.18.21` kernel.  This repository maintains the
-  antibrick / kCFI / rstat fixes as `patches/0001`–`patches/0005`, applicable `-p1 -F0`
-  with zero fuzz (0004 → 0005 chain cleanly).
+  XRING O1 stock Android 17 / GKI `6.18.21` kernel. This repository maintains the
+  antibrick / kCFI / rstat / pidfd fixes as `patches/0001`–`patches/0006`, applicable
+  `-p1 -F0` with zero fuzz (`0004 → 0005 → 0006` chain cleanly).
 - **Baseline**: the formal payload was verified on the `g284` (`…g284297031c53…`) device;
   `g1d099` is a whitelisted target but has no recorded BTF digest yet (see the
   prerequisite in Section 1).
@@ -570,22 +592,24 @@ DWARF/`__FILE__` remapped to `/ds-v35-build`), and the formal packages are byte-
 .
 ├── README.md                     # this file (Chinese first, then English)
 ├── LICENSE                       # GPL-2.0
-├── patches/                      # upstream-feedback patches (-p1 -F0, zero fuzz; 0004 → 0005 chainable)
+├── patches/                      # upstream-feedback patches (-p1 -F0, zero fuzz; 0004 → 0005 → 0006 chainable)
 │   ├── 0001-port618-droid-lkm-mutex.patch
 │   ├── 0002-userns-exit-guard-and-ipc-task-assert.patch
 │   ├── 0003-fix-load-all-manual.patch
 │   ├── 0004-port618-typeid-aware-16b-adrp-stub.patch
-│   └── 0005-userns-rstat-null-guard.patch
+│   ├── 0005-userns-rstat-null-guard.patch
+│   └── 0006-userns-pidfd-get-user-namespace.patch
 ├── antibrick/                    # antibrick module project (sources & scripts only, no prebuilt binaries)
-│   ├── ds-preflight/             # 8-gate preflight C sources / Makefile / tests
+│   ├── ds-preflight/             # 8-gate preflight C sources / Makefile / tests (test-preflight.sh: 80 passed / 0 failed)
 │   ├── modules/stable/           # stable-tier v1.2.0 module scripts (customize/post-fs-data/service etc.; no action.sh — the tri-state "Run" entry exists only in the enhanced tier)
-│   ├── modules/userns/           # enhanced-tier v1.2.5 module scripts + bin/ (ds-userns-on, ds-guard, ds-fix-container-systemd)
+│   ├── modules/userns/           # enhanced-tier v1.2.6 module scripts + bin/ (ds-userns-on, ds-guard, ds-fix-container-systemd)
 │   ├── package-antibrick.py      # packager (privacy assertions + zero-reboot assertions + byte reproducibility)
-│   ├── test-antibrick.sh         # unit-test suite, three measurement modes: (1) fresh offline clone = 176 passed / 9 skipped / 0 failed; (2) external LKM source tree present, no dist/ artifacts = 191 passed / 7 skipped / 0 failed; (3) full freeze run (dist/ artifacts + prebuilt .ko + external tree) = 201 passed / 0 failed (the v1.2.5 freeze snapshot; the current tree carries additional cases, so its full-mode count is >=201). SKIP = that environment item is absent; never a FAIL and never changes the exit code
+│   ├── test-antibrick.sh         # unit-test suite (v1.2.6 counts): (1) fresh offline clone = 181 passed / 11 skipped / 0 failed; (2) external LKM source tree present, no dist/ artifacts = 201 passed / 8 skipped / 0 failed; (3) full mode (with dist/ + prebuilt .ko; v1.2.5 freeze snapshot was 201 passed / 0 failed, v1.2.6 adds 0006 & metadata checks to >=223). SKIP = absent environment item; never a FAIL and never changes exit code
 │   └── tools/                    # audit-kcfi.py, ds-exec-directory-fix.sh
 └── docs/
-    ├── README-v1.2.5.md          # v1.2.5 formal release notes
-    └── CHANGELOG.md              # full v1.2.0 → v1.2.5 evolution log
+    ├── README-v1.2.6.md          # v1.2.6 release notes & on-device verification
+    ├── README-v1.2.5.md          # v1.2.5 historical release notes
+    └── CHANGELOG.md              # full v1.2.0 → v1.2.6 evolution log
 ```
 
 ---
@@ -598,7 +622,7 @@ DWARF/`__FILE__` remapped to `/ds-v35-build`), and the formal packages are byte-
 | Contributor | Contribution |
 |---|---|
 | **[@ayyy7128](https://github.com/ayyy7128)** | XRING O1 6.18 `USER_NS` v35 LKM port and the original build baseline |
-| **[PECABOO](https://github.com/PECABOO)** | Antibrick architecture, 6.18 kCFI 16B `adrp` stub fix (`patches/0004`), `css_rstat_flush` guard (`patches/0005`), container systemd adaptation and on-device verification |
+| **[PECABOO](https://github.com/PECABOO)** | Antibrick architecture, 6.18 kCFI 16B `adrp` stub fix (`patches/0004`), `css_rstat_flush` guard (`patches/0005`), kernel-level `PIDFD_GET_USER_NAMESPACE` fix (`patches/0006`), and on-device verification |
 
 ### 9.2 Ecosystem Pillars
 

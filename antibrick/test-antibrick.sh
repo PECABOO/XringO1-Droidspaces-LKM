@@ -577,7 +577,7 @@ else
 fi
 
 CASE=userns-archive-contents
-ZIP=$ROOT/dist/xring-o1-droidspaces-userns-v35-v1.2.5-antibrick.zip
+ZIP=$ROOT/dist/xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip
 if [ -f "$ZIP" ]; then
     ok
     expect_eq "$(unzip -l "$ZIP" | grep -c 'kernel/.*\.ko')" 5
@@ -600,33 +600,42 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# 8. v1.2.5 formal release: rstat NULL guards, metadata, 0005 patch, archive syntax
+# 8. v1.2.6 formal release: PIDFD_GET_USER_NAMESPACE + rstat guards, 0006 patch
 # ---------------------------------------------------------------------------
-V125_KO_HASH=1dd6bf866a973053dc7f8c4878de2d71b0365c4bfd336b5d516cedd6578a2934
-V125_ZIP=$ROOT/dist/xring-o1-droidspaces-userns-v35-v1.2.5-antibrick.zip
-V125_KO=$ROOT/modules/userns/kernel/droidspaces-ns-o1-fuse-pidref-v35-current.ko
+V126_KO_HASH=4035fd1cb95e974abaffeedc9a6b66c06d53c03a2596a22a918e6c4fe16ad103
+V126_ZIP=$ROOT/dist/xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip
+V126_KO=$ROOT/modules/userns/kernel/droidspaces-ns-o1-fuse-pidref-v35-current.ko
 
-CASE=v125-payload-hash
-if [ -f "$V125_KO" ]; then
-    check "ns payload on disk carries the audited v1.2.5 digest" \
-        bash -c "sha256sum '$V125_KO' | grep -q '^$V125_KO_HASH'"
+CASE=v126-payload-hash
+if [ -f "$V126_KO" ]; then
+    check "ns payload on disk carries the audited v1.2.6 digest" \
+        bash -c "sha256sum '$V126_KO' | grep -q '^$V126_KO_HASH'"
 else
     skip "prebuilt ns payload absent in a fresh clone (binaries stay out of git); staged-copy digest gate is exercised via the dummy payload"
 fi
-check "kernel/SHA256SUMS pins the v1.2.5 digest" \
-    grep -q "$V125_KO_HASH" "$ROOT/modules/userns/kernel/SHA256SUMS"
-check "customize.sh verifies the v1.2.5 digest" \
-    grep -q "$V125_KO_HASH" "$ROOT/modules/userns/customize.sh"
-check "ds-userns-on USERNS_HASH is the v1.2.5 digest" \
-    grep -q "USERNS_HASH=$V125_KO_HASH" "$ROOT/modules/userns/bin/ds-userns-on"
-check "service.sh USERNS_HASH is the v1.2.5 digest" \
-    grep -q "USERNS_HASH=$V125_KO_HASH" "$ROOT/modules/userns/service.sh"
+check "kernel/SHA256SUMS pins the v1.2.6 digest" \
+    grep -q "$V126_KO_HASH" "$ROOT/modules/userns/kernel/SHA256SUMS"
+check "customize.sh verifies the v1.2.6 digest" \
+    grep -q "$V126_KO_HASH" "$ROOT/modules/userns/customize.sh"
+check "ds-userns-on USERNS_HASH is the v1.2.6 digest" \
+    grep -q "USERNS_HASH=$V126_KO_HASH" "$ROOT/modules/userns/bin/ds-userns-on"
+check "service.sh USERNS_HASH is the v1.2.6 digest" \
+    grep -q "USERNS_HASH=$V126_KO_HASH" "$ROOT/modules/userns/service.sh"
 check "no stale v1.2.2 digest left anywhere in modules/userns" \
     bash -c "! grep -rq c0e72c08af50d72d0c86601e15fc1aa0d1615c45049d86e06c94844d9684fb30 '$ROOT/modules/userns'"
 check "no stale v1.2.4 digest left anywhere in modules/userns" \
     bash -c "! grep -rq 0bcf981e6fac1851cc86543a4603e7fa493d6a5422571f11bf18472a2204b95d '$ROOT/modules/userns'"
+check "no stale v1.2.5 digest left anywhere in modules/userns" \
+    bash -c "! grep -rq 1dd6bf866a973053dc7f8c4878de2d71b0365c4bfd336b5d516cedd6578a2934 '$ROOT/modules/userns'"
 
-CASE=v125-legacy-zips-preserved
+CASE=v126-legacy-zips-preserved
+V125_LEGACY=$ROOT/dist/xring-o1-droidspaces-userns-v35-v1.2.5-antibrick.zip
+if [ -f "$V125_LEGACY" ]; then
+    check "v1.2.5 zip still present with its original digest" \
+        bash -c "sha256sum '$V125_LEGACY' | grep -q '^7d95ab5009f131c98287630c09b82f62e2673bff2f899326d31ca41d6e3b356e'"
+else
+    skip "v1.2.5 archive absent in a fresh clone (dist/ artefacts are Release-only)"
+fi
 V124_LEGACY=$ROOT/dist/xring-o1-droidspaces-userns-v35-v1.2.4-antibrick.zip
 if [ -f "$V124_LEGACY" ]; then
     check "v1.2.4 zip still present with its original digest" \
@@ -635,36 +644,37 @@ else
     skip "v1.2.4 archive absent in a fresh clone (dist/ artefacts are Release-only)"
 fi
 
-CASE=v125-module-metadata
+CASE=v126-module-metadata
 PROP=$ROOT/modules/userns/module.prop
-check "version=v1.2.5-antibrick" grep -q '^version=v1.2.5-antibrick$' "$PROP"
+check "version=v1.2.6-antibrick" grep -q '^version=v1.2.6-antibrick$' "$PROP"
 check "module.prop documents the rstat NULL guards" grep -q 'css_rstat_flush' "$PROP"
-check "versionCode=1250" grep -q '^versionCode=1250$' "$PROP"
+check "module.prop documents PIDFD_GET_USER_NAMESPACE" grep -q 'PIDFD_GET_USER_NAMESPACE' "$PROP"
+check "versionCode=1260" grep -q '^versionCode=1260$' "$PROP"
 
-CASE=v125-formal-zip
-if [ -f "$V125_ZIP" ]; then
+CASE=v126-formal-zip
+if [ -f "$V126_ZIP" ]; then
     ok
-    check "formal zip has a .sha256 sidecar" test -f "$V125_ZIP.sha256"
+    check "formal zip has a .sha256 sidecar" test -f "$V126_ZIP.sha256"
     check ".sha256 sidecar matches the archive" \
-        bash -c "cd '$ROOT/dist' && sha256sum -c '$(basename "$V125_ZIP").sha256' >/dev/null"
-    WORK124=$(mktemp -d "$ROOT/.work/v125zip.XXXXXX")
-    unzip -q "$V125_ZIP" -d "$WORK124"
-    check "formal zip unzips standalone" test -f "$WORK124/module.prop"
-    check "formal zip carries the v1.2.5 digest in kernel/SHA256SUMS" \
-        grep -q "$V125_KO_HASH" "$WORK124/kernel/SHA256SUMS"
+        bash -c "cd '$ROOT/dist' && sha256sum -c '$(basename "$V126_ZIP").sha256' >/dev/null"
+    WORK126=$(mktemp -d "$ROOT/.work/v126zip.XXXXXX")
+    unzip -q "$V126_ZIP" -d "$WORK126"
+    check "formal zip unzips standalone" test -f "$WORK126/module.prop"
+    check "formal zip carries the v1.2.6 digest in kernel/SHA256SUMS" \
+        grep -q "$V126_KO_HASH" "$WORK126/kernel/SHA256SUMS"
     check "in-zip kernel/SHA256SUMS verifies 5/5" \
-        bash -c "cd '$WORK124/kernel' && sha256sum -c SHA256SUMS >/dev/null"
+        bash -c "cd '$WORK126/kernel' && sha256sum -c SHA256SUMS >/dev/null"
     SYNFAIL=0
-    for f in "$WORK124"/*.sh "$WORK124"/bin/ds-guard "$WORK124"/bin/ds-userns-on \
-             "$WORK124"/bin/ds-fix-container-systemd; do
+    for f in "$WORK126"/*.sh "$WORK126"/bin/ds-guard "$WORK126"/bin/ds-userns-on \
+             "$WORK126"/bin/ds-fix-container-systemd; do
         sh -n "$f" || SYNFAIL=1
     done
     check "every script in the formal zip passes sh -n" test "$SYNFAIL" -eq 0
     check "formal zip carries no reboot/restart/pkill/killall" \
-        bash -c "! grep -rInE '(^|[;&|[:space:]])(reboot|svc power reboot|setprop ctl\\.(restart|boot)|pkill -f|killall)([[:space:]]|\$)' '$WORK124'"
-    rm -rf "$WORK124"
+        bash -c "! grep -rInE '(^|[;&|[:space:]])(reboot|svc power reboot|setprop ctl\\.(restart|boot)|pkill -f|killall)([[:space:]]|\$)' '$WORK126'"
+    rm -rf "$WORK126"
 else
-    skip "missing $V125_ZIP (fresh clone: build it with package-antibrick.py)"
+    skip "missing $V126_ZIP (fresh clone: build it with package-antibrick.py)"
 fi
 
 CASE=v124-legacy-zips-preserved
@@ -766,6 +776,44 @@ if [ -n "$LKM_SRC" ]; then
         && patch -s -p1 -F0 < "$P5" >/dev/null 2>&1)
     check "0004 then 0005 chain applies cleanly -p1 -F0" test $? -eq 0
     rm -rf "$P5WORK" "$P5CHAIN"
+fi
+
+CASE=v126-0006-patch
+P6=$REPO/patches/0006-userns-pidfd-get-user-namespace.patch
+check "0006 patch exists" test -f "$P6"
+check "0006 header documents the 233/RUNTIME_DIRECTORY ENOPKG root cause" \
+    grep -q '233/RUNTIME_DIRECTORY' "$P6" && grep -q 'ENOPKG' "$P6"
+check "0006 header documents the NULL-safe to_ns_common guard" \
+    grep -q 'to_ns_common(NULL)' "$P6"
+if [ -z "$LKM_SRC" ]; then
+    skip "pristine LKM source tree not found next to the repo; 0006 apply/chain checks skipped"
+fi
+if [ -n "$LKM_SRC" ]; then
+    P6WORK=$(mktemp -d "$ROOT/.work/p6.XXXXXX")
+    mkdir -p "$P6WORK/src/port618"
+    cp "$PARENT/$LKM_SRC/src/port618/pidfd.c" "$P6WORK/src/port618/pidfd.c"
+    (cd "$P6WORK" && patch --dry-run -p1 -F0 < "$P6" >/dev/null 2>&1)
+    check "0006 patch dry-applies -p1 with zero fuzz (-F0)" test $? -eq 0
+    (cd "$P6WORK" && patch -p1 -F0 < "$P6" >/dev/null 2>&1)
+    check "0006 patch really applies -p1 with zero fuzz (-F0)" test $? -eq 0
+    check "patched pidfd.c intercepts PIDFD_GET_USER_NAMESPACE under DS_USERNS_LIVE" \
+        grep -q 'cmd != PIDFD_GET_USER_NAMESPACE' "$P6WORK/src/port618/pidfd.c"
+    check "patched pidfd.c checks user_ns before to_ns_common()" \
+        grep -q 'if (user_ns)' "$P6WORK/src/port618/pidfd.c"
+    # 0004 -> 0005 -> 0006 must chain cleanly on the pristine tree
+    P6CHAIN=$(mktemp -d "$ROOT/.work/p6chain.XXXXXX")
+    mkdir -p "$P6CHAIN/src/port618" "$P6CHAIN/src/userns"
+    cp "$PARENT/$LKM_SRC/src/port618/hooks.c" "$P6CHAIN/src/port618/hooks.c"
+    cp "$PARENT/$LKM_SRC/src/port618/pidfd.c" "$P6CHAIN/src/port618/pidfd.c"
+    cp "$PARENT/$LKM_SRC/src/userns/live.h" "$P6CHAIN/src/userns/live.h"
+    cp "$PARENT/$LKM_SRC/src/userns/live-cgroup.c" "$P6CHAIN/src/userns/live-cgroup.c"
+    cp "$PARENT/$LKM_SRC/Makefile" "$P6CHAIN/Makefile"
+    (cd "$P6CHAIN" \
+        && patch -s -p1 -F0 < "$REPO/patches/0004-port618-typeid-aware-16b-adrp-stub.patch" \
+        && patch -s -p1 -F0 < "$REPO/patches/0005-userns-rstat-null-guard.patch" \
+        && patch -s -p1 -F0 < "$P6" >/dev/null 2>&1)
+    check "0004 -> 0005 -> 0006 chain applies cleanly -p1 -F0" test $? -eq 0
+    rm -rf "$P6WORK" "$P6CHAIN"
 fi
 
 printf '\n%d passed, %d skipped, %d failed\n' "$PASS" "$SKIP" "$FAIL"

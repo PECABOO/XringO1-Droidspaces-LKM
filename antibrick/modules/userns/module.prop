@@ -1,6 +1,6 @@
 id=xring_o1_droidspaces_userns
 name=玄戒O1 Droidspaces USER_NS（防砖增强档）
-version=v1.2.5-antibrick
-versionCode=1250
+version=v1.2.6-antibrick
+versionCode=1260
 author=ayyy7128 & PECABOO
-description=玄戒O1 Droidspaces USER_NS 防砖增强档 v1.2.5：为 Droidspaces 容器补齐 USER_NS/PID/IPC 命名空间与 Docker addrtype、IPv6 NAT、devtmpfs、macvlan 内核能力，并以 LKM 层防护拦截上游 6.18 css_rstat_flush 空指针冷复位。内置 ds-preflight 八道闸门、SHA-256 载荷校验与开机熔断哨兵；默认仅开机做 L0 预检并立即卸载，在 KernelSU 模块列表点「运行」一键激活（action.sh），熔断后点「运行」只报状态不加载。附 ds-fix-container-systemd 修复容器 systemd 233 报错。
+description=玄戒O1 Droidspaces USER_NS 防砖增强档 v1.2.6：为 Droidspaces 容器补齐 USER_NS/PID/IPC 命名空间与 Docker addrtype、IPv6 NAT、devtmpfs、macvlan 内核能力；在 LKM 层以 css_rstat_flush 空指针防护拦截上游 6.18 冷复位，并在 ds_pidfd_ioctl() 放行 PIDFD_GET_USER_NAMESPACE（cmd 9）原生根治 systemd 259 的 233/RUNTIME_DIRECTORY 报错（免手动跑 ds-fix-container-systemd）。内置 ds-preflight 八道闸门、SHA-256 载荷校验与开机熔断哨兵；默认仅开机做 L0 预检并立即卸载，在 KernelSU 模块列表点「运行」一键激活（action.sh），熔断后点「运行」只报状态不加载。保留 ds-fix-container-systemd 作回退与旧容器 --revert 工具。

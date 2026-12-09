@@ -12,7 +12,7 @@
 MODDIR=${0%/*}
 . "$MODDIR/common.sh"
 
-USERNS_HASH=1dd6bf866a973053dc7f8c4878de2d71b0365c4bfd336b5d516cedd6578a2934
+USERNS_HASH=4035fd1cb95e974abaffeedc9a6b66c06d53c03a2596a22a918e6c4fe16ad103
 ADDRTYPE_HASH=7d14cced4bbaf8eea00834fbed9fc749dcbe159c2abd8ea15af64beb14888e56
 PREFLIGHT=$MODDIR/bin/ds-preflight
 CONF=$MODDIR/etc/preflight.conf

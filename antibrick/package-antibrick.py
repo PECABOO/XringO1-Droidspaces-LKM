@@ -41,11 +41,11 @@ STABLE = {
 
 USERNS = {
     "dir": MODULES / "userns",
-    "zip": "xring-o1-droidspaces-userns-v35-v1.2.5-antibrick.zip",
+    "zip": "xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip",
     "id": "xring_o1_droidspaces_userns",
     "payloads": {
         "droidspaces-ns-o1-fuse-pidref-v35-current.ko":
-            "1dd6bf866a973053dc7f8c4878de2d71b0365c4bfd336b5d516cedd6578a2934",
+            "4035fd1cb95e974abaffeedc9a6b66c06d53c03a2596a22a918e6c4fe16ad103",
         "ds_xt_addrtype-kallrecon-g284-diag.ko":
             "7d14cced4bbaf8eea00834fbed9fc749dcbe159c2abd8ea15af64beb14888e56",
         "ds_ip6table_nat.ko":
@@ -57,7 +57,7 @@ USERNS = {
     },
     # droid_lkm is the stable tier's own payload and must never appear here.
     "forbidden_payloads": ("droid_lkm.ko",),
-    "version": ("v1.2.5-antibrick", 1250),
+    "version": ("v1.2.6-antibrick", 1260),
 }
 
 # Load order verified on the stock boot_b + v35 device (M2 report, section 11).

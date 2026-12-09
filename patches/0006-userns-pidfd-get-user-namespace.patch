@@ -1,0 +1,110 @@
+From: Droidspaces USER_NS LKM v1.2.6 experimental <module maintainer>
+Subject: [PATCH 6/6] port618: allow PIDFD_GET_USER_NAMESPACE in ds_pidfd_ioctl()
+
+Root cause (systemd 259 status=233/RUNTIME_DIRECTORY inside a container)
+=======================================================================
+
+Every unit that declares RuntimeDirectory=/StateDirectory=/CacheDirectory=/
+LogsDirectory=/ConfigurationDirectory= aborts with
+
+    status=233/RUNTIME_DIRECTORY
+    Failed to set up special execution directory in /run: Package not installed
+
+Chain (systemd v259):
+
+  exec-invoke.c: setup_exec_directory()
+    -> is_idmapping_supported(target_dir)              src/basic/namespace-util.c
+       -> userns_acquire_self_root()
+          -> userns_acquire() -> pidref_namespace_open_by_type()
+             -> pidfd_get_namespace(pidfd, PIDFD_GET_USER_NAMESPACE)
+                -> ioctl() = EOPNOTSUPP  -> systemd maps it to -ENOPKG
+    -ENOPKG is not in ERRNO_IS_NOT_SUPPORTED(), so is_idmapping_supported()
+    returns a negative error and setup_exec_directory() aborts the unit.
+
+fs/pidfs.c only implements PIDFD_GET_USER_NAMESPACE under CONFIG_USER_NS, and
+the shipped kernel has CONFIG_USER_NS=n, so pidfd_ioctl() falls through to
+-ENOIOCTLCMD.  Note the /proc fallback in pidref_namespace_open_by_type()
+cannot rescue this: it retries only when the ioctl fails with
+ERRNO_IS_NEG_NOT_SUPPORTED(), and -EOPNOTSUPP is translated to -ENOPKG
+one frame earlier, which the caller treats as fatal.
+
+ds_pidfd_ioctl() is the LKM's replacement for pidfd_ioctl() and already
+intercepts PID_NAMESPACE / PID_FOR_CHILDREN_NAMESPACE / IPC_NAMESPACE, so it
+can serve the branch the kernel was built without.  It simply did not accept
+PIDFD_GET_USER_NAMESPACE, leaving it to the original body where
+CONFIG_USER_NS=n compiles the case out.
+
+Fix
+===
+
+Add PIDFD_GET_USER_NAMESPACE to the interception set and make the existing
+userns case NULL-safe.  Both edits are compiled only under DS_USERNS_LIVE, so
+non-USERNS builds keep the exact previous instruction stream.
+
+Why the branch is safe (see the v1.2.6 audit report for the line-by-line
+argument):
+
+  * task_cred_xxx(task, user_ns) is evaluated inside rcu_read_lock(), and
+    get_user_ns() is called in the same critical section, so the reference is
+    taken before the cred can be freed.  This mirrors native fs/pidfs.c.
+  * get_user_ns() in the USERNS build can return NULL
+    (ds_user_namespace_normalize() returns NULL when vmalloc_to_page() or
+    page_address() fails), so to_ns_common() must not be applied before the
+    NULL check: to_ns_common(NULL) is a non-zero offset and would defeat the
+    existing `if (!ns_common) return -EOPNOTSUPP;` guard.  A failed
+    normalization now yields -EOPNOTSUPP, which systemd turns into -ENOPKG and
+    handles exactly as before -- no new failure mode.
+  * init_user_ns is immortal in this build: get_user_ns() and put_user_ns()
+    both return early for &init_user_ns, so the reference taken here and the
+    one nsfs_evict() drops via userns_operations.put() cancel out without
+    touching init_user_ns.ns.__ns_ref (REFCOUNT_INIT(3), never written).
+    hooks.c installs init_user_ns.ns.ops = &userns_operations before the
+    ioctl can be reached, so nsfs_evict() never dereferences a NULL ops.
+  * For a child user_ns, open_namespace() unconditionally consumes the
+    reference: on success it is owned by the nsfs inode and released exactly
+    once by nsfs_evict(); on every error path path_from_stashed() calls
+    nsfs_put_data() -> userns_put() -> put_user_ns().  There is no path where
+    both happen, so no double-put and no leak.
+  * The privilege gate is unchanged: ptrace_may_access(PTRACE_MODE_READ_FSCREDS)
+    runs before the switch, exactly like nsfs.
+
+--- a/src/port618/pidfd.c
++++ b/src/port618/pidfd.c
+@@ -35,7 +35,11 @@
+ 
+ 	/* Preserve native GET_INFO, FS_IOC_GETVERSION and unrelated ioctls. */
+ 	if (cmd != PIDFD_GET_PID_NAMESPACE && cmd != PIDFD_GET_PID_FOR_CHILDREN_NAMESPACE &&
+-	    cmd != PIDFD_GET_IPC_NAMESPACE)
++	    cmd != PIDFD_GET_IPC_NAMESPACE
++#ifdef DS_USERNS_LIVE
++	    && cmd != PIDFD_GET_USER_NAMESPACE
++#endif
++	   )
+ 		return ds_pidfd_original(file, cmd, arg);
+ 
+ 	if (arg)
+@@ -111,8 +115,23 @@
+ 	/* Namespaces that don't hang of nsproxy. */
+ 	case PIDFD_GET_USER_NAMESPACE:
+ 		if (IS_ENABLED(CONFIG_USER_NS)) {
++			struct user_namespace *user_ns;
++
++			/*
++			 * The task's cred->user_ns is only stable under RCU; take the
++			 * reference inside the same critical section, exactly like the
++			 * native fs/pidfs.c does.  get_user_ns() returns NULL when the
++			 * namespace cannot be normalized, so do not form a pointer to
++			 * ns_common before the NULL check: to_ns_common(NULL) is a
++			 * non-zero offset and would defeat the -EOPNOTSUPP path below.
++			 * init_user_ns is immortal: get/put are both no-ops for it, so
++			 * the reference taken here and the one nsfs_evict() drops cancel
++			 * out without touching its refcount.
++			 */
+ 			rcu_read_lock();
+-			ns_common = to_ns_common(get_user_ns(task_cred_xxx(task, user_ns)));
++			user_ns = get_user_ns(task_cred_xxx(task, user_ns));
++			if (user_ns)
++				ns_common = to_ns_common(user_ns);
+ 			rcu_read_unlock();
+ 		}
+ 		break;
