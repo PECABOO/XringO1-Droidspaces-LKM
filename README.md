@@ -1,6 +1,6 @@
 <a id="top"></a>
 
-# 玄戒 O1 Droidspaces 免刷 boot 内核模块（防砖增强档 v1.2.6 / 稳定档 v1.2.0）
+# 玄戒 O1 Droidspaces 免刷 boot 内核模块（防砖增强档 v1.2.6 / 稳定档 stable-nouserns-v1.2.6）
 
 **[English Version / 跳转英文版](#english)**
 
@@ -37,7 +37,7 @@
   **fail closed 拒绝安装/加载**（这是防砖设计的有意行为，不是 bug）。
 - 仓库提供两个发布档：
   - **`v1.2.6-antibrick`**：USER_NS 增强档（防砖增强，35/35 全绿 + 内核层原生根治 systemd 259 `233/RUNTIME_DIRECTORY`）；
-  - **`stable-v1.2.0-antibrick`**：稳定档（只补 Docker / 容器网络，求稳）。
+  - **`stable-nouserns-v1.2.6`**（前序基线 `stable-v1.2.0-antibrick`）：稳定档（零 USER_NS、仅 15 个内核 hook、开机自动加载，内置 `bin/ds-fix-container-systemd` 支持全新 Ubuntu 26.04 容器）。
 
 > [!WARNING]
 > 本项目**不修改、不刷写任何分区**，全部脚本**零 `reboot` / `svc power reboot` / `setprop ctl.restart`**。
@@ -75,19 +75,19 @@
 ---
 
 <a id="3-双档对比"></a>
-## 3. 双档对比：`v1.2.6-antibrick` vs `stable-v1.2.0-antibrick`
+## 3. 双档对比：`v1.2.6-antibrick` vs `stable-nouserns-v1.2.6`
 
-| | 稳定档 `xring_o1_droidspaces`（`stable-v1.2.0-antibrick`） | 防砖增强档 `xring_o1_droidspaces_userns`（`v1.2.6-antibrick`） |
+| | 稳定档 `xring_o1_droidspaces`（`stable-nouserns-v1.2.6`） | 防砖增强档 `xring_o1_droidspaces_userns`（`v1.2.6-antibrick`） |
 |---|---|---|
-| 定位 | 只补 Docker / 容器网络，**求稳** | 补齐 USER_NS / PID / IPC，**求全**（35/35）+ **rstat 防护** + **`PIDFD_GET_USER_NAMESPACE`** |
-| 载荷 | `droid_lkm` + 3 个辅助 `.ko`（4 件套） | `droidspaces_ns` + 4 个辅助 `.ko`（5 件套） |
-| 能力自检 | 部分（无 USER_NS） | **35/35 = 100%** |
-| 容器桌面 | systemd 起不来 | **GNOME 50 + Native Panfrost 已真机点亮，systemd 259 免 drop-in 冷启零 `233`** |
-| rstat 崩溃 | 同样会冷复位（无防护） | **LKM 层拦截 + 计数，不冷复位**（`patches/0005`） |
+| 定位 | 零 USER_NS、仅 15 个内核 hook、开机自动加载，**求稳** | 补齐 USER_NS / PID / IPC，**求全**（35/35）+ **rstat 防护** + **`PIDFD_GET_USER_NAMESPACE`** |
+| 载荷 | `droid_lkm` + 3 个辅助 `.ko`（4 件套，与 `v1.2.0` 逐字节一致） | `droidspaces_ns` + 4 个辅助 `.ko`（5 件套） |
+| 能力自检 | 34/35（无 USER_NS / `bwrap`） | **35/35 = 100%** |
+| 容器桌面 | **可跑 GNOME 50 + Native Panfrost**（全新 systemd 259 / Ubuntu 26.04 容器需运行内置 `bin/ds-fix-container-systemd <容器名>` 一次） | **GNOME 50 + Native Panfrost 已真机点亮，systemd 259 免 drop-in 冷启零 `233`** |
+| rstat 崩溃 | 无 `USER_NS` 边界，日常稳定；无 LKM 层 rstat hook | **LKM 层拦截 + 计数，不冷复位**（`patches/0005`） |
 | 互斥 | `ds-preflight` Gate 7 双向互斥；**两档不可同时启用**（单后端规则） | 同左 |
-| 防砖框架 | 同一套哨兵 / 熔断（**无 `action.sh`**，「运行」按钮入口仅增强档有） | 同一套哨兵 / 熔断 + 三态 `action.sh` |
+| 防砖框架 | 同一套哨兵 / 熔断（开机 `service` 阶段自动加载，**无 `action.sh`**，自带 `bin/ds-guard` 与 `bin/ds-fix-container-systemd`） | 同一套哨兵 / 熔断 + 三态 `action.sh`（默认 `mode=l0`，需手动点「运行」激活） |
 
-**选型建议**：只跑 Docker / 网络容器 → 稳定档；要真 USER_NS、bwrap、容器桌面 → **v1.2.6 增强档**。
+**选型建议**：不需要 `bwrap`/真 `USER_NS`、偏好最小 hook 面且开机自动就绪 → **`stable-nouserns-v1.2.6` 稳定档**；要真 `USER_NS`、`bwrap` 与官方 26.04 免命令开箱即用 → **`v1.2.6` 增强档**。
 
 ---
 
@@ -145,10 +145,10 @@
 ### 6.1 安装
 
 1. 确认 KernelSU 已就位（免刷 boot / 锁 BL 临时 root 方案均可），`uname -r` 与第 1 节内核版本**逐字匹配**；
-2. 若装过稳定档 `xring_o1_droidspaces`（v1.2.0），**必须先禁用它**（单后端规则）；
+2. 若装过稳定档 `xring_o1_droidspaces`（`stable-nouserns-v1.2.6` / `v1.2.0`），**必须先禁用它**（单后端规则）；
 3. KernelSU 管理器 →「模块」→「从本地安装」→ 选 Release 里的
    `xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip`（稳定档对应
-   `xring-o1-droidspaces-stable-v1.2.0-antibrick.zip`）。
+   `xring-o1-droidspaces-stable-nouserns-v1.2.6-antibrick.zip`；旧版基线为 `xring-o1-droidspaces-stable-v1.2.0-antibrick.zip`）。
    安装器先跑预检（**不加载任何内核模块**），逐字节校验全部 `.ko`，不通过会直接中止；
 4. 安装完成后按 KernelSU 模块更新机制要求**重启一次**让模块生效（这一步由 KernelSU 发起，不是模块脚本）。
 
@@ -181,8 +181,10 @@ su -c "dmesg | grep 'rstat guard'"
 - **黑屏 / 异常后取证**：冷复位后从 `/data/vendor/diag/last_kmsg` 取上一次内核日志，
   连同 `dmesg` 与 `rstat guard` 计数一并上报；`ds-guard breaker.log` 记录熔断原因；
 - **容器 systemd `233/RUNTIME_DIRECTORY`**：
-  **`v1.2.6` 已在内核层原生根治**，新容器无需任何额外操作；此前在 `v1.2.5` 打过 drop-in 的旧容器可执行
-  `sh $M/bin/ds-fix-container-systemd <容器名> --revert` 清理旧文件并重启容器（该脚本仍保留作回退手段）；
+  - **增强档 `v1.2.6`**：已在内核层原生根治，新容器无需任何额外操作；此前在 `v1.2.5` 打过 drop-in 的旧容器可执行
+    `sh /data/adb/modules/xring_o1_droidspaces_userns/bin/ds-fix-container-systemd <容器名> --revert` 清理旧文件并重启容器；
+  - **稳定档 `stable-nouserns-v1.2.6`**：因不含 `USER_NS` 补丁，全新 Ubuntu 26.04（systemd 259）容器首次启动前/后需执行一次
+    `sh /data/adb/modules/xring_o1_droidspaces/bin/ds-fix-container-systemd <容器名>`（幂等，`--revert` 可撤销）；
 - **横屏**：宿主 `settings put system accelerometer_rotation 0` +
   `settings put system user_rotation 1`（用完建议还原）；
 - **卸载**：KernelSU 里移除模块即可，`uninstall.sh` 清理哨兵目录；
@@ -216,7 +218,9 @@ rstat 防护是**拦截而非根治**——底层生命周期竞争仍需上游�
 |---|---|
 | `xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip` | `2ad3d5bd6c9fc31f3ff146f7e52901d7ee383888aac9c64f53128d52211f03a3` |
 | `xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip.sha256` | `ba08bdeaec060851d3b8333ba752de8c4308654133e80ca624ef19fb7d4a7fcf`（`sha256sum -c` 可直接校验上一行） |
-| `xring-o1-droidspaces-stable-v1.2.0-antibrick.zip` | `3d5abc2a5d339bb307ce5e2fc438d4c35287e14f40989d509e45c5a988ba3e44` |
+| `xring-o1-droidspaces-stable-nouserns-v1.2.6-antibrick.zip` | `67ac2140c323147e303b5e1dc0957e4d7b608f8997d9c1214a0f8c6d561cb37d` |
+| `xring-o1-droidspaces-stable-nouserns-v1.2.6-antibrick.zip.sha256` | `14c33f87da4222711be615876cb61eab936e8d6ca3aefaee8b4af231f71da7ca`（`sha256sum -c` 可直接校验上一行） |
+| `xring-o1-droidspaces-stable-v1.2.0-antibrick.zip`（历史基线保留） | `3d5abc2a5d339bb307ce5e2fc438d4c35287e14f40989d509e45c5a988ba3e44` |
 | `xring-o1-droidspaces-userns-v1.2.6-release-bundle.zip` | `2f0733f4b180959b2c36d7cca9098c0b4ec788726ac70d29edd126ffcd88de42` |
 
 > 注：核心载荷 `droidspaces-ns-o1-fuse-pidref-v35-current.ko` SHA-256 为 `4035fd1cb95e974abaffeedc9a6b66c06d53c03a2596a22a918e6c4fe16ad103`。Release 页**不提供**单独的 `SHA256SUMS` 资产，各资产哈希以本表与 Release 正文为准。
@@ -255,10 +259,10 @@ rstat 防护是**拦截而非根治**——底层生命周期竞争仍需上游�
 │   └── 0006-userns-pidfd-get-user-namespace.patch
 ├── antibrick/                    # 防砖模块工程（纯源码与脚本，无预编译二进制）
 │   ├── ds-preflight/             # 8 道预检闸门 C 源码 / Makefile / 测试（test-preflight.sh: 80 passed / 0 failed）
-│   ├── modules/stable/           # 稳定档 v1.2.0 模块脚本（customize/post-fs-data/service 等；无 action.sh，三态「运行」入口仅增强档有）
+│   ├── modules/stable/           # 稳定档 stable-nouserns-v1.2.6 模块脚本 + bin/（ds-guard、ds-fix-container-systemd；无 action.sh，开机自动加载）
 │   ├── modules/userns/           # 增强档 v1.2.6 模块脚本 + bin/（ds-userns-on、ds-guard、ds-fix-container-systemd）
-│   ├── package-antibrick.py      # 打包器（隐私断言 + 零 reboot 断言 + 字节可复现）
-│   ├── test-antibrick.sh         # 单测套件（v1.2.6 实测口径）：① fresh clone 离线自包含 181 passed / 11 skipped / 0 failed；② 外部 LKM 源码树在场、无 dist/ 产物 201 passed / 8 skipped / 0 failed；③ 全量模式（含 dist/ 与预编译 .ko，v1.2.5 封版快照为 201 passed / 0 failed，v1.2.6 新增 0006 与元数据校验后总用例 ≥223）。SKIP＝该环境项不在场，不计 FAIL、不影响退出码
+│   ├── package-antibrick.py      # 打包器（隐私断言 + 零 reboot 断言 + 双档脚本一致断言 + 字节可复现）
+│   ├── test-antibrick.sh         # 单测套件（v1.2.6 + stable-nouserns-v1.2.6 实测口径）：① fresh clone 离线自包含 196 passed / 12 skipped / 0 failed；② 外部 LKM 源码树在场、无 dist/ 产物 216 passed / 9 skipped / 0 failed；③ 全量模式（dist/ 产物 + 预编译 .ko + 外部源码树齐全）250 passed / 0 skipped / 0 failed。SKIP＝该环境项不在场，不计 FAIL、不影响退出码
 │   └── tools/                    # audit-kcfi.py、ds-exec-directory-fix.sh
 └── docs/
     ├── README-v1.2.6.md          # v1.2.6 升级说明与真机验证记录
@@ -306,7 +310,7 @@ rstat 防护是**拦截而非根治**——底层生命周期竞争仍需上游�
 ---
 
 <a id="english"></a>
-# XRING O1 Droidspaces No-Flash-Boot Kernel Modules (Antibrick v1.2.6 / Stable v1.2.0)
+# XRING O1 Droidspaces No-Flash-Boot Kernel Modules (Antibrick v1.2.6 / Stable stable-nouserns-v1.2.6)
 
 **[中文版本 / Jump to Chinese](#top)**
 
@@ -347,7 +351,7 @@ with a full **antibrick safety framework** built in.
   antibrick behaviour, not a bug).
 - Two release tiers are provided:
   - **`v1.2.6-antibrick`** — USER_NS enhanced tier (full 35/35 capability check + kernel-level fix for systemd 259 `233/RUNTIME_DIRECTORY`);
-  - **`stable-v1.2.0-antibrick`** — stable tier (Docker / container networking only).
+  - **`stable-nouserns-v1.2.6`** (successor to `stable-v1.2.0-antibrick`) — stable tier (no USER_NS, only 15 kernel hooks, auto-loads at boot, bundles `bin/ds-fix-container-systemd` for fresh Ubuntu 26.04 containers).
 
 > [!WARNING]
 > This project **never modifies or flashes any partition**, and every module script is
@@ -388,20 +392,19 @@ All 5 payloads are **byte-for-byte SHA-256 verified** at install time and before
 ---
 
 <a id="3-tier-comparison"></a>
-## 3. Tier Comparison: `v1.2.6-antibrick` vs `stable-v1.2.0-antibrick`
+## 3. Tier Comparison: `v1.2.6-antibrick` vs `stable-nouserns-v1.2.6`
 
-| | Stable tier `xring_o1_droidspaces` (`stable-v1.2.0-antibrick`) | Enhanced tier `xring_o1_droidspaces_userns` (`v1.2.6-antibrick`) |
+| | Stable tier `xring_o1_droidspaces` (`stable-nouserns-v1.2.6`) | Enhanced tier `xring_o1_droidspaces_userns` (`v1.2.6-antibrick`) |
 |---|---|---|
-| Positioning | Docker / container networking only — **stability first** | USER_NS / PID / IPC complete — **full 35/35** + **rstat guard** + **`PIDFD_GET_USER_NAMESPACE`** |
-| Payloads | `droid_lkm` + 3 helper `.ko` (4-piece set) | `droidspaces_ns` + 4 helper `.ko` (5-piece set) |
-| Capability check | Partial (no USER_NS) | **35/35 = 100%** |
-| Container desktop | systemd cannot start | **GNOME 50 + Native Panfrost verified on device; systemd 259 cold-boots with 0 drop-ins & 0 `233` errors** |
-| rstat crash | Same cold reset (no protection) | **LKM-level interception + counting, no cold reset** (`patches/0005`) |
+| Positioning | No USER_NS, only 15 kernel hooks, auto-loads at boot — **stability first** | USER_NS / PID / IPC complete — **full 35/35** + **rstat guard** + **`PIDFD_GET_USER_NAMESPACE`** |
+| Payloads | `droid_lkm` + 3 helper `.ko` (4-piece set, byte-identical to `v1.2.0`) | `droidspaces_ns` + 4 helper `.ko` (5-piece set) |
+| Capability check | 34/35 (no USER_NS / `bwrap`) | **35/35 = 100%** |
+| Container desktop | **GNOME 50 + Native Panfrost verified on device** (fresh systemd 259 / Ubuntu 26.04 containers run bundled `bin/ds-fix-container-systemd <container>` once) | **GNOME 50 + Native Panfrost verified on device; systemd 259 cold-boots with 0 drop-ins & 0 `233` errors** |
+| rstat crash | No USER_NS boundary; no LKM-level rstat hook | **LKM-level interception + counting, no cold reset** (`patches/0005`) |
 | Mutual exclusion | `ds-preflight` Gate 7 bidirectional; **the two tiers cannot be enabled simultaneously** (single-backend rule) | Same |
-| Antibrick framework | Same sentinel / breaker (**no `action.sh`** — the "Run" button entry is enhanced-tier only) | Same sentinel / breaker plus the tri-state `action.sh` |
+| Antibrick framework | Same sentinel / breaker (auto-loads in `service` stage, **no `action.sh`**, ships `bin/ds-guard` & `bin/ds-fix-container-systemd`) | Same sentinel / breaker plus tri-state `action.sh` (default `mode=l0`, manual tap "Run") |
 
-**Recommendation**: Docker / network containers only → stable tier; real USER_NS, bwrap,
-container desktop → **v1.2.6 enhanced tier**.
+**Recommendation**: No `bwrap`/USER_NS needed and prefer minimal 15-hook surface with auto-load at boot → **`stable-nouserns-v1.2.6` stable tier**; real USER_NS, `bwrap`, and zero-workaround stock Ubuntu 26.04 → **`v1.2.6` enhanced tier**.
 
 ---
 
@@ -470,11 +473,11 @@ Four layers, working together:
 
 1. Confirm KernelSU is in place (no-flash-boot or locked-BL temporary root both work) and
    `uname -r` matches a kernel string in Section 1 **exactly**;
-2. If the stable tier `xring_o1_droidspaces` (v1.2.0) is installed, **disable it first**
+2. If the stable tier `xring_o1_droidspaces` (`stable-nouserns-v1.2.6` / `v1.2.0`) is installed, **disable it first**
    (single-backend rule);
 3. KernelSU manager → "Modules" → "Install from storage" → pick
    `xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip` from the Release
-   (stable tier: `xring-o1-droidspaces-stable-v1.2.0-antibrick.zip`).
+   (stable tier: `xring-o1-droidspaces-stable-nouserns-v1.2.6-antibrick.zip`; legacy baseline: `xring-o1-droidspaces-stable-v1.2.0-antibrick.zip`).
    The installer runs preflight first (**no kernel modules are loaded**) and byte-verifies every
    `.ko`, aborting on any mismatch;
 4. Reboot once after installation as required by KernelSU's module update mechanism
@@ -512,10 +515,11 @@ counted, and released safely at the LKM layer.
   from `/data/vendor/diag/last_kmsg` and report it together with `dmesg` and the `rstat guard`
   counters; `ds-guard breaker.log` records breaker causes;
 - **Container systemd `233/RUNTIME_DIRECTORY`**:
-  **fixed natively in the kernel since `v1.2.6`** — new containers need no manual workaround;
-  containers previously patched under `v1.2.5` can run
-  `sh $M/bin/ds-fix-container-systemd <container> --revert` and restart (the helper remains
-  bundled as a fallback);
+  - **Enhanced tier `v1.2.6`**: fixed natively in the kernel — new containers need no manual workaround;
+    containers previously patched under `v1.2.5` can run
+    `sh /data/adb/modules/xring_o1_droidspaces_userns/bin/ds-fix-container-systemd <container> --revert` and restart;
+  - **Stable tier `stable-nouserns-v1.2.6`**: since it ships no `USER_NS` patch, run
+    `sh /data/adb/modules/xring_o1_droidspaces/bin/ds-fix-container-systemd <container>` once on fresh Ubuntu 26.04 (systemd 259) containers (idempotent, `--revert` to undo);
 - **Landscape**: on the host, `settings put system accelerometer_rotation 0` +
   `settings put system user_rotation 1` (restore afterwards);
 - **Uninstall**: remove the module in KernelSU; `uninstall.sh` cleans the sentinel directories.
@@ -552,7 +556,9 @@ Prebuilt `.zip` / `.ko` artifacts **never enter git**; they are published on the
 |---|---|
 | `xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip` | `2ad3d5bd6c9fc31f3ff146f7e52901d7ee383888aac9c64f53128d52211f03a3` |
 | `xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip.sha256` | `ba08bdeaec060851d3b8333ba752de8c4308654133e80ca624ef19fb7d4a7fcf` (run `sha256sum -c` against the row above) |
-| `xring-o1-droidspaces-stable-v1.2.0-antibrick.zip` | `3d5abc2a5d339bb307ce5e2fc438d4c35287e14f40989d509e45c5a988ba3e44` |
+| `xring-o1-droidspaces-stable-nouserns-v1.2.6-antibrick.zip` | `67ac2140c323147e303b5e1dc0957e4d7b608f8997d9c1214a0f8c6d561cb37d` |
+| `xring-o1-droidspaces-stable-nouserns-v1.2.6-antibrick.zip.sha256` | `14c33f87da4222711be615876cb61eab936e8d6ca3aefaee8b4af231f71da7ca` (run `sha256sum -c` against the row above) |
+| `xring-o1-droidspaces-stable-v1.2.0-antibrick.zip` (legacy baseline kept) | `3d5abc2a5d339bb307ce5e2fc438d4c35287e14f40989d509e45c5a988ba3e44` |
 | `xring-o1-droidspaces-userns-v1.2.6-release-bundle.zip` | `2f0733f4b180959b2c36d7cca9098c0b4ec788726ac70d29edd126ffcd88de42` |
 
 > Note: core payload `droidspaces-ns-o1-fuse-pidref-v35-current.ko` SHA-256 is `4035fd1cb95e974abaffeedc9a6b66c06d53c03a2596a22a918e6c4fe16ad103`. The Release page does **not** publish a separate `SHA256SUMS` asset — the per-asset digests above (matching the Release body) are authoritative.
@@ -596,10 +602,10 @@ DWARF/`__FILE__` remapped to `/ds-v35-build`), and the formal packages are byte-
 │   └── 0006-userns-pidfd-get-user-namespace.patch
 ├── antibrick/                    # antibrick module project (sources & scripts only, no prebuilt binaries)
 │   ├── ds-preflight/             # 8-gate preflight C sources / Makefile / tests (test-preflight.sh: 80 passed / 0 failed)
-│   ├── modules/stable/           # stable-tier v1.2.0 module scripts (customize/post-fs-data/service etc.; no action.sh — the tri-state "Run" entry exists only in the enhanced tier)
+│   ├── modules/stable/           # stable-tier stable-nouserns-v1.2.6 module scripts + bin/ (ds-guard, ds-fix-container-systemd; no action.sh, auto-loads at boot)
 │   ├── modules/userns/           # enhanced-tier v1.2.6 module scripts + bin/ (ds-userns-on, ds-guard, ds-fix-container-systemd)
-│   ├── package-antibrick.py      # packager (privacy assertions + zero-reboot assertions + byte reproducibility)
-│   ├── test-antibrick.sh         # unit-test suite (v1.2.6 counts): (1) fresh offline clone = 181 passed / 11 skipped / 0 failed; (2) external LKM source tree present, no dist/ artifacts = 201 passed / 8 skipped / 0 failed; (3) full mode (with dist/ + prebuilt .ko; v1.2.5 freeze snapshot was 201 passed / 0 failed, v1.2.6 adds 0006 & metadata checks to >=223). SKIP = absent environment item; never a FAIL and never changes exit code
+│   ├── package-antibrick.py      # packager (privacy + zero-reboot + cross-tier script parity assertions + byte reproducibility)
+│   ├── test-antibrick.sh         # unit-test suite (v1.2.6 + stable-nouserns-v1.2.6 counts): (1) fresh offline clone = 196 passed / 12 skipped / 0 failed; (2) external LKM source tree present, no dist/ artifacts = 216 passed / 9 skipped / 0 failed; (3) full mode (dist/ artifacts + prebuilt .ko + external tree) = 250 passed / 0 skipped / 0 failed. SKIP = absent environment item; never a FAIL and never changes exit code
 │   └── tools/                    # audit-kcfi.py, ds-exec-directory-fix.sh
 └── docs/
     ├── README-v1.2.6.md          # v1.2.6 release notes & on-device verification

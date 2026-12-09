@@ -32,9 +32,12 @@ check_hash kernel/ds_macvlan.ko f9c81d48e75168c27660f786228af8f0f92ae0a29e7425e7
 # set_perm below still applies the final ownership and mode.
 chmod 0755 "$MODPATH/bin/ds-preflight" 2>/dev/null
 [ -x "$MODPATH/bin/ds-preflight" ] || abort '! 缺少 ds-preflight。'
+chmod 0755 "$MODPATH/bin/ds-guard" "$MODPATH/bin/ds-fix-container-systemd" 2>/dev/null
 
 set_perm_recursive "$MODPATH" 0 0 0755 0644
 set_perm "$MODPATH/bin/ds-preflight" 0 0 0755
+set_perm "$MODPATH/bin/ds-guard" 0 0 0755
+set_perm "$MODPATH/bin/ds-fix-container-systemd" 0 0 0755
 set_perm "$MODPATH/customize.sh" 0 0 0755
 set_perm "$MODPATH/post-fs-data.sh" 0 0 0755
 set_perm "$MODPATH/service.sh" 0 0 0755
@@ -57,4 +60,5 @@ else
 fi
 ui_print '- 本次安装不会立即加载；开机 boot_completed 之后由 service.sh 加载。'
 ui_print '- 若加载过程中断，下次开机 post-fs-data 会自动熔断并禁用本模块。'
-ui_print '- 恢复方式：root shell 执行 ds-guard reset（增强档提供）或删除模块目录下的 disable。'
+ui_print '- 容器 systemd 233/RUNTIME_DIRECTORY 修复（全新 Ubuntu 26.04 等 systemd 259 容器）：bin/ds-fix-container-systemd <容器名>（--revert 撤销）。'
+ui_print '- 恢复方式：root shell 执行 bin/ds-guard reset 或删除模块目录下的 disable。'

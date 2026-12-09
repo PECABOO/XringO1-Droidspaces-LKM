@@ -7,6 +7,15 @@
 
 ---
 
+## stable-nouserns-v1.2.6（2026-12-09，稳定档对齐更新 · 纯脚本零内核改动）
+
+**目标**：在不触碰稳定档 4 个 `.ko`（`droid_lkm` 等逐字节不变、仍仅 15 个内核 hook 且开机自动加载）的前提下，让稳定档也能自带一键修复全新 Ubuntu 26.04（systemd 259）`233/RUNTIME_DIRECTORY` 报错的工具，并同步版本号至 `stable-nouserns-v1.2.6`（`versionCode=1260`）。
+
+- **内置 `bin/ds-fix-container-systemd`**：从增强档同步逐字节一致的修复脚本（幂等、`--revert` 可逆），打包器与单测均新增跨档 `cmp` 一致性断言防分叉；
+- **补齐 `stable/common.sh` 中的 `ds_droidspaces()`**：支持自动探测运行中容器并执行 `systemd-tmpfiles --create` 与 `systemctl daemon-reload`；
+- **修复 `stable/customize.sh` 权限位与提示文案**：在 `set_perm_recursive` 之后为 `bin/ds-guard` 与 `bin/ds-fix-container-systemd` 补齐 `chmod 0755` + `set_perm 0 0 0755`，修正原提示误写 `ds-guard` 仅增强档提供的问题；
+- **打包与测试门禁**：`package-antibrick.py` 输出 `xring-o1-droidspaces-stable-nouserns-v1.2.6-antibrick.zip`（`4,686,103 B`，字节可复现 SHA-256 `67ac2140…561cb37d`），不再与历史封版 `stable-v1.2.0-antibrick` 产生哈希漂移；`test-antibrick.sh` 全量口径通过 **`250 passed / 0 skipped / 0 failed`**（原地无 `dist/` `216/9/0`，fresh clone `196/12/0`）。
+
 ## v1.2.6-antibrick（2026-12-09，内核层根治 systemd 259 `233/RUNTIME_DIRECTORY`）
 
 **里程碑**：在 LKM 内核层放行 `PIDFD_GET_USER_NAMESPACE`（cmd 9），彻底消除 Ubuntu 26.04 / systemd 259 容器内所有 `RuntimeDirectory=` / `StateDirectory=` / `CacheDirectory=` / `LogsDirectory=` / `ConfigurationDirectory=` unit 的 `status=233/RUNTIME_DIRECTORY` 报错，官方上游 rootfs 开箱即用，**不再需要手动执行 `ds-fix-container-systemd`**。
@@ -115,6 +124,7 @@
 
 | 版本 | 资产 |
 |---|---|
+| [`stable-nouserns-v1.2.6`](https://github.com/PECABOO/XringO1-Droidspaces-LKM/releases/tag/v1.2.6-antibrick) | `xring-o1-droidspaces-stable-nouserns-v1.2.6-antibrick.zip`（`67ac2140…561cb37d`）+ `.sha256`（`14c33f87…71da7ca`，纯脚本升级零内核改动） |
 | [`v1.2.6-antibrick`](https://github.com/PECABOO/XringO1-Droidspaces-LKM/releases/tag/v1.2.6-antibrick) | `xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip`（`2ad3d5bd…1f03a3`）+ `.sha256`（`ba08bdea…d4a7fcf`） |
 | [`v1.2.6-antibrick`](https://github.com/PECABOO/XringO1-Droidspaces-LKM/releases/tag/v1.2.6-antibrick) | `xring-o1-droidspaces-userns-v1.2.6-release-bundle.zip`（`2f0733f4…d88de42`，可直接转发的完整包） |
 | `v1.2.5-antibrick` | `xring-o1-droidspaces-userns-v35-v1.2.5-antibrick.zip`（`7d95ab50…b356e`）+ `.sha256` |

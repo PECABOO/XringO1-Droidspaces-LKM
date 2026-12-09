@@ -1,6 +1,6 @@
 id=xring_o1_droidspaces
 name=玄戒O1 Droidspaces支持（防砖稳定档）
-version=v1.2.0-antibrick
-versionCode=1200
+version=stable-nouserns-v1.2.6
+versionCode=1260
 author=ayyy7128 & PECABOO
-description=防砖稳定档：v1.1.0 四件套 + ds-preflight 八道闸门 + 崩溃哨兵 + boot_completed 延迟加载 + 软重启幂等 + 与 droidspaces_ns 互斥。安装不加载，开机后加载。
+description=防砖稳定档 stable-nouserns-v1.2.6：droid_lkm 等四件套（零 USER_NS、仅 15 个内核 hook、开机自动加载）+ ds-preflight 八道闸门 + 崩溃哨兵 + boot_completed 延迟加载 + 软重启幂等 + 与 droidspaces_ns 互斥。内置 bin/ds-fix-container-systemd 一键修复全新 Ubuntu 26.04（systemd 259）的 233/RUNTIME_DIRECTORY 报错（幂等可逆，--revert 撤销）。安装不加载，开机后加载。

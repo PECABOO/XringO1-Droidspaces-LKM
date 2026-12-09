@@ -1,0 +1,254 @@
+#!/system/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# ds-fix-container-systemd - make systemd 259 usable inside a Droidspaces
+# container that runs on a kernel built without CONFIG_USER_NS.
+#
+#   ds-fix-container-systemd <container>            apply (idempotent)
+#   ds-fix-container-systemd <container> --revert   undo
+#
+# Symptom it fixes
+# ----------------
+# Every unit that declares RuntimeDirectory=/StateDirectory=/CacheDirectory=/
+# LogsDirectory=/ConfigurationDirectory= dies with
+#
+#   status=233/RUNTIME_DIRECTORY   (or 238/STATE_DIRECTORY, ...)
+#   Failed to set up special execution directory in /run: Package not installed
+#
+# Chain (systemd v259):
+#   exec-invoke.c: setup_exec_directory()
+#     -> is_idmapping_supported(target_dir)          src/basic/namespace-util.c
+#        -> userns_acquire_self_root()
+#           -> userns_acquire() -> pidref_namespace_open_by_type()
+#              -> pidfd_get_namespace(pidfd, PIDFD_GET_USER_NAMESPACE)
+#                 -> ioctl() = EOPNOTSUPP  -> systemd maps it to -ENOPKG
+#   -ENOPKG is not in ERRNO_IS_NOT_SUPPORTED(), so is_idmapping_supported()
+#   returns a negative error and setup_exec_directory() aborts the unit.
+#
+# fs/pidfs.c only implements PIDFD_GET_USER_NAMESPACE under CONFIG_USER_NS, so
+# on the stock jinghu kernel (CONFIG_USER_NS=n, user namespaces supplied at
+# runtime by the droidspaces_ns LKM) the ioctl answers EOPNOTSUPP even though
+# /proc/PID/ns/user itself works.  An LKM cannot restore a compiled-out ioctl
+# branch, so the fix lives in the container: take the directories out of
+# systemd's probe path and create them with tmpfiles instead.
+#
+# What it writes
+# --------------
+#   /etc/systemd/system/<unit>.d/99-ds-no-exec-directory-idmap.conf
+#       one drop-in per unit that declares an exec-directory directive; it
+#       clears all five directives so systemd never probes them.
+#   /etc/tmpfiles.d/droidspaces-exec-directories.conf
+#       explicit `d <path> 0755 root root -` lines for every concrete path.
+#
+# Both are regenerated from scratch on every run, so the result is idempotent.
+# --revert deletes exactly those files and leaves everything else alone.
+#
+# Where it runs
+# -------------
+#   1. If <mnt_root>/Droidspaces/<container> exists (a directory rootfs), the
+#      files are written straight into that tree and no container process is
+#      needed.  systemd is not reloaded in that case; the note printed at the
+#      end says so.
+#   2. Otherwise the same body is executed inside the running container through
+#      `droidspaces -n <container> run -- /bin/sh -c`, which also runs
+#      `systemd-tmpfiles --create` and `systemctl daemon-reload`.
+#
+# The body is kept in one heredoc so both paths execute byte-identical code.
+
+case "$0" in
+*/*) MODDIR=$(cd -- "${0%/*}/.." 2>/dev/null && pwd) ;;
+*) MODDIR=$(cd -- .. 2>/dev/null && pwd) ;;
+esac
+[ -n "$MODDIR" ] || MODDIR=${0%/*}/..
+. "$MODDIR/common.sh"
+
+MNT_ROOT=${DS_MNT_ROOT:-/mnt}
+TAG=99-ds-no-exec-directory-idmap.conf
+
+usage() {
+    cat <<'EOF'
+usage: ds-fix-container-systemd <container> [--revert]
+
+  <container>   Droidspaces container name (directory rootfs under
+                /mnt/Droidspaces/<container>, or a running container)
+  --revert      remove the drop-ins and the tmpfiles snippet again
+
+The fix is idempotent: running it twice produces the same files.
+EOF
+}
+
+# ---------------------------------------------------------------------------
+# The body.  $1 = rootfs prefix ("" inside a container), $2 = revert flag,
+# $3 = 1 when systemd can be reloaded (live container), 0 otherwise.
+# ---------------------------------------------------------------------------
+BODY=$(cat <<'BODY_EOF'
+prefix=$1
+revert=${2:-0}
+live=${3:-0}
+TAG=99-ds-no-exec-directory-idmap.conf
+SYS="$prefix/etc/systemd/system"
+UNITS="$prefix/usr/lib/systemd/system"
+TMPFILES="$prefix/etc/tmpfiles.d/droidspaces-exec-directories.conf"
+
+say() { printf '%s\n' "$*"; }
+
+if [ "$revert" = 1 ]; then
+    removed=0
+    for d in "$SYS"/*.d; do
+        [ -d "$d" ] || continue
+        if [ -f "$d/$TAG" ]; then
+            rm -f "$d/$TAG"
+            removed=$((removed + 1))
+            rmdir "$d" 2>/dev/null || true
+        fi
+    done
+    rm -f "$TMPFILES"
+    say "reverted: removed $removed drop-in(s)"
+    say "reverted: removed $TMPFILES"
+    if [ "$live" = 1 ]; then
+        systemctl daemon-reload 2>/dev/null && say 'daemon-reload done'
+    else
+        say 'note: container is not running, start it to pick the change up'
+    fi
+    exit 0
+fi
+
+mkdir -p "$SYS" "$prefix/etc/tmpfiles.d" || exit 1
+
+: >"$TMPFILES"
+cat >>"$TMPFILES" <<'EOF'
+# Exec directories that systemd would normally create from RuntimeDirectory=
+# and friends.  systemd 259 cannot set them up on a kernel built without
+# CONFIG_USER_NS (PIDFD_GET_USER_NAMESPACE -> EOPNOTSUPP -> -ENOPKG ->
+# EXIT_RUNTIME_DIRECTORY), so they are created here instead.
+# Generated by ds-fix-container-systemd; remove with --revert.
+EOF
+
+prefix_of() {
+    case $1 in
+    RuntimeDirectory) printf '/run' ;;
+    StateDirectory) printf '/var/lib' ;;
+    CacheDirectory) printf '/var/cache' ;;
+    LogsDirectory) printf '/var/log' ;;
+    ConfigurationDirectory) printf '/etc' ;;
+    esac
+}
+
+patched=0
+for file in "$UNITS"/*.service "$SYS"/*.service; do
+    [ -f "$file" ] || continue
+    [ -L "$file" ] && continue
+    unit=${file##*/}
+    hits=$(grep -hE '^(Runtime|State|Cache|Logs|Configuration)Directory=' "$file" || true)
+    [ -n "$hits" ] || continue
+
+    d=$SYS/$unit.d
+    mkdir -p "$d"
+    {
+        printf '# Generated by ds-fix-container-systemd - see %s\n' "$TMPFILES"
+        printf '# systemd 259 probes ID-mapping support for every exec directory and\n'
+        printf '# treats -ENOPKG from PIDFD_GET_USER_NAMESPACE as fatal on kernels\n'
+        printf '# built without CONFIG_USER_NS.  tmpfiles creates the directories.\n'
+        printf '[Service]\n'
+        printf 'RuntimeDirectory=\n'
+        printf 'StateDirectory=\n'
+        printf 'CacheDirectory=\n'
+        printf 'LogsDirectory=\n'
+        printf 'ConfigurationDirectory=\n'
+    } >"$d/$TAG"
+
+    # Emit tmpfiles entries for the concrete paths.  Templates with %i cannot
+    # be expanded statically; their socket units create the parents themselves.
+    printf '%s\n' "$hits" | while IFS= read -r line; do
+        key=${line%%=*}
+        values=${line#*=}
+        pfx=$(prefix_of "$key")
+        for v in $values; do
+            case $v in
+            *%*) continue ;;
+            esac
+            printf 'd %s/%s 0755 root root -\n' "$pfx" "$v" >>"$TMPFILES"
+        done
+    done
+    say "patched $unit"
+    patched=$((patched + 1))
+done
+
+# Sort and de-duplicate only the directive lines, keeping the header intact.
+{ grep '^#' "$TMPFILES"; grep -v '^#' "$TMPFILES" | grep . | sort -u; } >"$TMPFILES.new"
+mv "$TMPFILES.new" "$TMPFILES"
+
+present=$(grep -v '^#' "$TMPFILES" | grep -c . || true)
+say "units patched: $patched"
+say "tmpfiles entries: $present"
+say "--- $TMPFILES"
+cat "$TMPFILES"
+
+if [ "$live" = 1 ]; then
+    systemd-tmpfiles --create "$TMPFILES" && say 'systemd-tmpfiles --create done'
+    systemctl daemon-reload && say 'daemon-reload done'
+else
+    say 'note: container is not running, start it to pick the change up'
+fi
+BODY_EOF
+)
+
+# ---------------------------------------------------------------------------
+# Argument parsing
+# ---------------------------------------------------------------------------
+name=
+revert=0
+for arg in "$@"; do
+    case "$arg" in
+    --revert) revert=1 ;;
+    -h | --help) usage; exit 0 ;;
+    -*) printf 'ds-fix-container-systemd: unknown option %s\n' "$arg" >&2; usage >&2; exit 2 ;;
+    *)
+        if [ -n "$name" ]; then
+            printf 'ds-fix-container-systemd: only one container name is accepted\n' >&2
+            exit 2
+        fi
+        name=$arg
+        ;;
+    esac
+done
+
+if [ -z "$name" ]; then
+    usage >&2
+    exit 2
+fi
+
+# ---------------------------------------------------------------------------
+# Resolve where to run
+#
+# A running container is always preferred: only there can the fix also run
+# `systemd-tmpfiles --create` and `systemctl daemon-reload`.  Note that
+# Droidspaces mounts an image rootfs at <mnt_root>/Droidspaces/<name> while the
+# container runs, so the directory check alone would silently pick the
+# no-reload path.
+# ---------------------------------------------------------------------------
+PREFIX=$MNT_ROOT/Droidspaces/$name
+DS=$(ds_droidspaces 2>/dev/null) || DS=
+
+if [ -n "$DS" ] && "$DS" -n "$name" run -- /bin/true >/dev/null 2>&1; then
+    ds_log "ds-fix-container-systemd: running inside container $name"
+    "$DS" -n "$name" run -- /bin/sh -c "$BODY" ds-fix-container-systemd "" "$revert" 1
+    rc=$?
+elif [ -d "$PREFIX" ]; then
+    ds_log "ds-fix-container-systemd: directory rootfs $PREFIX"
+    printf '%s\n' "$BODY" | sh -s -- "$PREFIX" "$revert" 0
+    rc=$?
+else
+    printf 'ds-fix-container-systemd: %s is neither %s nor a running container\n' \
+        "$name" "$PREFIX" >&2
+    printf 'start it first, e.g. droidspaces -C /data/local/Droidspaces/Containers/%s/container.config start\n' \
+        "$name" >&2
+    exit 1
+fi
+
+if [ "$rc" -eq 0 ]; then
+    ds_log "ds-fix-container-systemd: done (revert=$revert)"
+else
+    ds_log "ds-fix-container-systemd: failed (rc=$rc, revert=$revert)"
+fi
+exit "$rc"

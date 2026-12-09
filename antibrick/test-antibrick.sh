@@ -566,6 +566,50 @@ check "userns bin/ds-fix-container-systemd is executable" \
 check "userns bin/ds-userns-on is executable" test -x "$ROOT/modules/userns/bin/ds-userns-on"
 check "userns bin/ds-guard is executable" test -x "$ROOT/modules/userns/bin/ds-guard"
 check "stable bin/ds-guard is executable" test -x "$ROOT/modules/stable/bin/ds-guard"
+check "stable bin/ds-fix-container-systemd is executable" \
+    test -x "$ROOT/modules/stable/bin/ds-fix-container-systemd"
+check "stable and userns ds-fix-container-systemd are byte-identical" \
+    cmp -s "$ROOT/modules/stable/bin/ds-fix-container-systemd" \
+           "$ROOT/modules/userns/bin/ds-fix-container-systemd"
+
+CASE=stable-ds-fix-container-systemd
+new_mock
+stage_module stable
+SCTR=$MOCK/mnt/Droidspaces/stablectr
+mkdir -p "$SCTR/usr/lib/systemd/system" "$SCTR/etc/systemd/system"
+cat >"$SCTR/usr/lib/systemd/system/demo.service" <<'UNIT'
+[Service]
+RuntimeDirectory=demo
+UNIT
+DS_MNT_ROOT=$MOCK/mnt run_script "$MOD/bin/ds-fix-container-systemd" stablectr \
+    >"$WORK/sfix1.out" 2>&1
+expect_eq "$?" 0
+check "stable fixer wrote drop-in" \
+    test -f "$SCTR/etc/systemd/system/demo.service.d/99-ds-no-exec-directory-idmap.conf"
+check "stable fixer wrote tmpfiles" \
+    grep -q '^d /run/demo 0755 root root -$' \
+        "$SCTR/etc/tmpfiles.d/droidspaces-exec-directories.conf"
+DS_MNT_ROOT=$MOCK/mnt run_script "$MOD/bin/ds-fix-container-systemd" stablectr --revert \
+    >"$WORK/sfix2.out" 2>&1
+expect_eq "$?" 0
+check "stable fixer --revert removed drop-in" \
+    test ! -f "$SCTR/etc/systemd/system/demo.service.d/99-ds-no-exec-directory-idmap.conf"
+check "stable fixer --revert removed tmpfiles" \
+    test ! -f "$SCTR/etc/tmpfiles.d/droidspaces-exec-directories.conf"
+
+CASE=stable-v126-metadata
+SPROP=$ROOT/modules/stable/module.prop
+check "stable version=stable-nouserns-v1.2.6" grep -q '^version=stable-nouserns-v1\.2\.6$' "$SPROP"
+check "stable versionCode=1260" grep -q '^versionCode=1260$' "$SPROP"
+check "stable module.prop documents ds-fix-container-systemd" \
+    grep -q 'ds-fix-container-systemd' "$SPROP"
+check "stable common.sh defines ds_droidspaces()" \
+    grep -q '^ds_droidspaces()' "$ROOT/modules/stable/common.sh"
+check "stable customize.sh sets 0755 on ds-guard" \
+    grep -q 'set_perm "\$MODPATH/bin/ds-guard" 0 0 0755' "$ROOT/modules/stable/customize.sh"
+check "stable customize.sh sets 0755 on ds-fix-container-systemd" \
+    grep -q 'set_perm "\$MODPATH/bin/ds-fix-container-systemd" 0 0 0755' \
+        "$ROOT/modules/stable/customize.sh"
 
 CASE=archives-exist
 if [ ! -d "$ROOT/dist" ] || ! ls "$ROOT"/dist/*.zip >/dev/null 2>&1; then
@@ -574,6 +618,36 @@ else
     for z in "$ROOT"/dist/*.zip; do
         [ -f "$z" ] && ok || bad "missing $z"
     done
+fi
+
+CASE=stable-archive-contents
+SZIP=$ROOT/dist/xring-o1-droidspaces-stable-nouserns-v1.2.6-antibrick.zip
+if [ -f "$SZIP" ]; then
+    ok
+    expect_eq "$(unzip -l "$SZIP" | grep -c 'kernel/.*\.ko')" 4
+    check "stable archive carries no droidspaces-ns" bash -c "! unzip -l '$SZIP' | grep -q droidspaces-ns"
+    check "stable archive carries no ds_xt_addrtype" bash -c "! unzip -l '$SZIP' | grep -q ds_xt_addrtype"
+    check "stable archive carries ds-guard" unzip -l "$SZIP" | grep -q 'bin/ds-guard'
+    check "stable archive carries ds-fix-container-systemd" unzip -l "$SZIP" | grep -q 'bin/ds-fix-container-systemd'
+    check "stable ds-guard stored 0755" bash -c "unzip -Z '$SZIP' bin/ds-guard | grep -q '^-rwxr-xr-x'"
+    check "stable ds-fix-container-systemd stored 0755" bash -c \
+        "unzip -Z '$SZIP' bin/ds-fix-container-systemd | grep -q '^-rwxr-xr-x'"
+    SWORK=$(mktemp -d "$ROOT/.work/stablezip.XXXXXX")
+    unzip -q "$SZIP" -d "$SWORK"
+    check "stable archive carries version=stable-nouserns-v1.2.6" \
+        grep -q '^version=stable-nouserns-v1\.2\.6$' "$SWORK/module.prop"
+    check "stable in-zip kernel/SHA256SUMS verifies 4/4" \
+        bash -c "cd '$SWORK/kernel' && sha256sum -c SHA256SUMS >/dev/null"
+    SSYN=0
+    for f in "$SWORK"/*.sh "$SWORK"/bin/ds-guard "$SWORK"/bin/ds-fix-container-systemd; do
+        sh -n "$f" || SSYN=1
+    done
+    check "every script in stable archive passes sh -n" test "$SSYN" -eq 0
+    check "stable archive carries no reboot/restart/pkill/killall" \
+        bash -c "! grep -rInE '(^|[;&|[:space:]])(reboot|svc power reboot|setprop ctl\\.(restart|boot)|pkill -f|killall)([[:space:]]|\$)' '$SWORK'"
+    rm -rf "$SWORK"
+else
+    skip "missing $SZIP (fresh clone: build it with package-antibrick.py)"
 fi
 
 CASE=userns-archive-contents

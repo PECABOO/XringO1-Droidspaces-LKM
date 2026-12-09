@@ -27,7 +27,7 @@ ZIP_TIME = (2026, 12, 8, 0, 0, 0)
 
 STABLE = {
     "dir": MODULES / "stable",
-    "zip": "xring-o1-droidspaces-stable-v1.2.0-antibrick.zip",
+    "zip": "xring-o1-droidspaces-stable-nouserns-v1.2.6-antibrick.zip",
     "id": "xring_o1_droidspaces",
     "payloads": {
         "droid_lkm.ko": "8e5a30b122975e8eb751253cafd0b06bb31fc7a932bb305b5f4461b61164ea6e",
@@ -36,7 +36,7 @@ STABLE = {
         "ds_macvlan.ko": "f9c81d48e75168c27660f786228af8f0f92ae0a29e7425e75d2f796659f606cb",
     },
     "forbidden_payloads": ("droidspaces-ns", "ds_xt_addrtype"),
-    "version": ("v1.2.0-antibrick", 1200),
+    "version": ("stable-nouserns-v1.2.6", 1260),
 }
 
 USERNS = {
@@ -148,6 +148,14 @@ def check_stable(mod: dict) -> None:
         fail("stable:customize.sh: must never load kernel code")
     if 'chmod 0755 "$MODPATH/bin/ds-preflight"' not in cust:
         fail("stable:customize.sh: missing the pre-probe chmod of bin/ds-preflight")
+    for rel in ("bin/ds-guard", "bin/ds-fix-container-systemd"):
+        if f'set_perm "$MODPATH/{rel}" 0 0 0755' not in cust:
+            fail(f"stable:customize.sh: does not set 0755 on {rel}")
+        if f'"$MODPATH/{rel}"' not in cust.split("set_perm_recursive")[0]:
+            fail(f"stable:customize.sh: does not pre-chmod {rel} after unzip")
+    common = (mod["dir"] / "common.sh").read_text(encoding="utf-8")
+    if "ds_droidspaces()" not in common:
+        fail("stable:common.sh: missing ds_droidspaces() required by ds-fix-container-systemd")
     guard = mod["dir"] / "bin" / "ds-guard"
     if not guard.is_file():
         fail("stable: missing bin/ds-guard (recovery path)")
@@ -156,6 +164,19 @@ def check_stable(mod: dict) -> None:
         for needle in ("status", "reset", "armed_seq"):
             if needle not in gtext:
                 fail(f"stable:ds-guard: missing '{needle}'")
+    fixer = mod["dir"] / "bin" / "ds-fix-container-systemd"
+    userns_fixer = USERNS["dir"] / "bin" / "ds-fix-container-systemd"
+    if not fixer.is_file():
+        fail("stable: missing bin/ds-fix-container-systemd")
+    else:
+        ftext = fixer.read_text(encoding="utf-8")
+        for needle in ("--revert", "tmpfiles.d/droidspaces-exec-directories.conf",
+                       "99-ds-no-exec-directory-idmap.conf", "daemon-reload",
+                       "/mnt/Droidspaces", "droidspaces"):
+            if needle not in ftext:
+                fail(f"stable:ds-fix-container-systemd: missing '{needle}'")
+        if userns_fixer.is_file() and fixer.read_bytes() != userns_fixer.read_bytes():
+            fail("stable:bin/ds-fix-container-systemd differs from userns copy")
     uninst = (mod["dir"] / "uninstall.sh").read_text(encoding="utf-8")
     for needle in ("/data/adb/ds_guard", "/dev/.xring_o1_droidspaces"):
         if needle not in uninst:
@@ -375,6 +396,13 @@ def build(mod: dict, out_dir: Path) -> Path:
                          "service.sh", "uninstall.sh", "bin/ds-preflight"):
             if required not in names:
                 fail(f"{label}: archive is missing {required}")
+        if label == "stable":
+            for required in ("bin/ds-guard", "bin/ds-fix-container-systemd"):
+                if required not in names:
+                    fail(f"{label}: archive is missing {required}")
+                info = archive.getinfo(required)
+                if (info.external_attr >> 16) & 0o777 != 0o755:
+                    fail(f"{label}: {required} is not stored as 0755")
         if label == "userns":
             for required in ("action.sh", "bin/ds-fix-container-systemd"):
                 if required not in names:

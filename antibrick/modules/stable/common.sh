@@ -30,6 +30,23 @@ ds_ksud() {
     return 1
 }
 
+# Locate the Droidspaces CLI.  DS_DROIDSPACES overrides the search, which is
+# what the PC-side simulation and the unit tests use.
+ds_droidspaces() {
+    if [ -n "${DS_DROIDSPACES:-}" ]; then
+        printf '%s\n' "$DS_DROIDSPACES"
+        return 0
+    fi
+    for candidate in "$ROOT/data/local/Droidspaces/bin/droidspaces" \
+        "$ROOT/usr/bin/droidspaces" "$ROOT/usr/local/bin/droidspaces"; do
+        if [ -x "$candidate" ]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
 ds_now() {
     date '+%F %T' 2>/dev/null || printf 'unknown-time'
 }
