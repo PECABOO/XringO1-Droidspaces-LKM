@@ -30,6 +30,11 @@
 - 适用内核（原厂 `boot_b`，逐字匹配才可用）：
   - `6.18.21-android17-5-g284297031c53-abogki553682993-4k`
   - `6.18.21-android17-5-g1d099fcb35e0-abogki538445360-4k`
+- **`g1d099` 适用前提**：`preflight.conf` 目前只为 `g284` 预置了 BTF 摘要。若你的设备是
+  `g1d099`，请先在真机执行 `sha256sum /sys/kernel/btf/vmlinux`，把结果按
+  `btf_sha256.6.18.21-android17-5-g1d099fcb35e0-abogki538445360-4k=<摘要>` 录入
+  `antibrick/modules/userns/etc/preflight.conf` 后再安装，否则 Gate 2 预检会
+  **fail closed 拒绝安装/加载**（这是防砖设计的有意行为，不是 bug）。
 - 仓库提供两个发布档：
   - **`v1.2.5-antibrick`**：USER_NS 增强档（防砖增强，35/35 全绿）；
   - **`stable-v1.2.0-antibrick`**：稳定档（只补 Docker / 容器网络，求稳）。
@@ -80,7 +85,7 @@
 | 容器桌面 | systemd 起不来 | **GNOME 50 + Native Panfrost 已真机点亮** |
 | rstat 崩溃 | 同样会冷复位（无防护） | **LKM 层拦截 + 计数，不冷复位**（`patches/0005`） |
 | 互斥 | `ds-preflight` Gate 7 双向互斥；**两档不可同时启用**（单后端规则） | 同左 |
-| 防砖框架 | 同一套哨兵 / 熔断 / 三态 action | 同一套（零删减） |
+| 防砖框架 | 同一套哨兵 / 熔断（**无 `action.sh`**，「运行」按钮入口仅增强档有） | 同一套哨兵 / 熔断 + 三态 `action.sh` |
 
 **选型建议**：只跑 Docker / 网络容器 → 稳定档；要真 USER_NS、bwrap、容器桌面 → **v1.2.5 增强档**。
 
@@ -95,7 +100,9 @@
    安装时与每次加载前逐项核对内核版本 / vermagic / 导入符号原型 / 载荷 SHA-256 / 双档互斥（Gate 7）等，
    任一不通过**直接中止，绝不加载任何内核模块**，不留半装状态；
 2. **`post-fs-data` 零 `insmod` 熔断哨兵**（`bin/ds-guard`）：
-   默认 `mode=l0`，开机只做 `activate=0` 的预检加载并**立即卸载**；一旦检测到异常，
+   `post-fs-data` 阶段**只做熔断检查，零 `insmod`**：发现"上次开机 arm 后未确认"就先禁用模块；
+   默认 `mode=l0` 的 `activate=0` 预检加载并**立即卸载**发生在 **`service` 阶段**
+   （`antibrick/modules/userns/service.sh:118–120`，`sys.boot_completed` 之后才执行）；一旦检测到异常，
    下次开机自动禁用自己（熔断），**绝不会二次黑砖**；`ds-guard reset` 可恢复；
 3. **`action.sh` 一键激活**（三态入口）：未激活 → 激活；已激活 → 只报状态不重复加载；
    已熔断 → 只报原因与恢复命令，**绝不盲目加载**；
@@ -204,10 +211,25 @@ rstat 防护是**拦截而非根治**——底层生命周期竞争仍需上游�
 | `xring-o1-droidspaces-userns-v35-v1.2.5-antibrick.zip` | `7d95ab5009f131c98287630c09b82f62e2673bff2f899326d31ca41d6e3b356e` |
 | `xring-o1-droidspaces-userns-v35-v1.2.5-antibrick.zip.sha256` | （`sha256sum -c` 可直接校验上一行） |
 | `xring-o1-droidspaces-stable-v1.2.0-antibrick.zip` | `3d5abc2a5d339bb307ce5e2fc438d4c35287e14f40989d509e45c5a988ba3e44` |
-| `xring-o1-droidspaces-userns-v1.2.5-release-bundle.zip` | 见 Release 页 `SHA256SUMS` |
+| `xring-o1-droidspaces-userns-v1.2.5-release-bundle.zip` | `587ebaca828c803752a8f62c505057b6feb0d3e509cfe916382d36632d613c32` |
+
+> 注：Release 页**不提供**单独的 `SHA256SUMS` 资产，各资产哈希以本表与 Release 正文为准。
 
 正式载荷以 `-ffile-prefix-map` 重映射编译（DWARF/`__FILE__` 构建机路径全部替换为 `/ds-v35-build`），
 正式包字节可复现（固定 ZIP 时间戳构建，二次构建逐字节一致）。
+
+### 7.1 载荷源码来源 / 基线 / 构建口径
+
+- **来源**：USER_NS v35 载荷移植自上游 [Shikochin/Droidspaces-LKM](https://github.com/Shikochin/Droidspaces-LKM)
+  （基线 commit `8c14b35ce353bf1ddab56150733854e3eb440d68`），针对玄戒 O1 原厂
+  Android 17 / GKI `6.18.21` 内核适配；本仓库的防砖 / kCFI / rstat 修复以
+  `patches/0001`–`patches/0005` 形式维护，可 `-p1 -F0` 零 fuzz 应用（0004 → 0005 可链式）。
+- **基线**：正式载荷在 `g284`（`…g284297031c53…`）真机上验证接受；`g1d099` 为白名单目标，
+  但尚未录入 BTF 摘要（见第 1 节适用前提）。
+- **构建口径**：clang-21 工具链，`-ffile-prefix-map=$root=/ds-v35-build` 重映射
+  （载荷内无任何构建机路径），固定 ZIP 时间戳 → 字节可复现；
+  `.ko` 一律不进 git，随 Release 发布并以 `kernel/SHA256SUMS` + 安装器/加载器内的
+  SHA-256 常量逐字节校验（安装时与每次加载前各一次）。
 
 ---
 
@@ -226,10 +248,10 @@ rstat 防护是**拦截而非根治**——底层生命周期竞争仍需上游�
 │   └── 0005-userns-rstat-null-guard.patch
 ├── antibrick/                    # 防砖模块工程（纯源码与脚本，无预编译二进制）
 │   ├── ds-preflight/             # 8 道预检闸门 C 源码 / Makefile / 测试
-│   ├── modules/stable/           # 稳定档 v1.2.0 模块脚本（customize/service/action 等）
+│   ├── modules/stable/           # 稳定档 v1.2.0 模块脚本（customize/post-fs-data/service 等；无 action.sh，三态「运行」入口仅增强档有）
 │   ├── modules/userns/           # 增强档 v1.2.5 模块脚本 + bin/（ds-userns-on、ds-guard、ds-fix-container-systemd）
 │   ├── package-antibrick.py      # 打包器（隐私断言 + 零 reboot 断言 + 字节可复现）
-│   ├── test-antibrick.sh         # 201 项单测
+│   ├── test-antibrick.sh         # 单测套件：三档口径 —— ① fresh clone 离线自包含 176 passed / 9 skipped / 0 failed；② 外部 LKM 源码树在场、无 dist/ 产物 191 passed / 7 skipped / 0 failed；③ 封版全量（dist/ 产物 + 预编译 .ko + 外部源码树齐全）201 passed / 0 failed（v1.2.5 封版快照；本仓新增用例后当前树的全量口径用例数 ≥201）。SKIP＝该环境项不在场，不计 FAIL、不影响退出码
 │   └── tools/                    # audit-kcfi.py、ds-exec-directory-fix.sh
 └── docs/
     ├── README-v1.2.5.md          # v1.2.5 正式封版说明
@@ -308,6 +330,13 @@ with a full **antibrick safety framework** built in.
 - Target kernels (stock `boot_b`, must match exactly):
   - `6.18.21-android17-5-g284297031c53-abogki553682993-4k`
   - `6.18.21-android17-5-g1d099fcb35e0-abogki538445360-4k`
+- **`g1d099` prerequisite**: `preflight.conf` currently ships a BTF digest for the
+  `g284` build only.  On a `g1d099` device, first run `sha256sum /sys/kernel/btf/vmlinux`
+  on the device and record the result in
+  `antibrick/modules/userns/etc/preflight.conf` as
+  `btf_sha256.6.18.21-android17-5-g1d099fcb35e0-abogki538445360-4k=<digest>`;
+  until then Gate 2 fails closed and refuses to install / load (deliberate
+  antibrick behaviour, not a bug).
 - Two release tiers are provided:
   - **`v1.2.5-antibrick`** — USER_NS enhanced tier (full 35/35 capability check);
   - **`stable-v1.2.0-antibrick`** — stable tier (Docker / container networking only).
@@ -361,7 +390,7 @@ All 5 payloads are **byte-for-byte SHA-256 verified** at install time and before
 | Container desktop | systemd cannot start | **GNOME 50 + Native Panfrost verified on device** |
 | rstat crash | Same cold reset (no protection) | **LKM-level interception + counting, no cold reset** (`patches/0005`) |
 | Mutual exclusion | `ds-preflight` Gate 7 bidirectional; **the two tiers cannot be enabled simultaneously** (single-backend rule) | Same |
-| Antibrick framework | Same sentinel / breaker / tri-state action | Same (zero regression) |
+| Antibrick framework | Same sentinel / breaker (**no `action.sh`** — the "Run" button entry is enhanced-tier only) | Same sentinel / breaker plus the tri-state `action.sh` |
 
 **Recommendation**: Docker / network containers only → stable tier; real USER_NS, bwrap,
 container desktop → **v1.2.5 enhanced tier**.
@@ -378,9 +407,11 @@ Four layers, working together:
    (Gate 7) are all checked at install time and before every load; any failure **aborts without
    loading a single kernel module**, leaving no half-installed state;
 2. **`post-fs-data` zero-`insmod` fuse sentinel** (`bin/ds-guard`):
-   default `mode=l0` performs one `activate=0` preflight load at boot and **immediately unloads**;
-   on any anomaly the module disables itself at the next boot (breaker) — **a second brick is impossible**;
-   `ds-guard reset` recovers;
+   `post-fs-data.sh` only checks the sentinel counters and trips the breaker when needed —
+   it **never runs `insmod`**. The `activate=0` preflight load of `mode=l0` (unloaded again
+   immediately) happens in the **`service` stage** (`antibrick/modules/userns/service.sh:118–120`),
+   not in `post-fs-data`. If a boot ever dies inside a load, the module disables itself at the
+   next boot (breaker) — **a second brick is impossible**; `ds-guard reset` recovers;
 3. **`action.sh` one-tap activation** (tri-state entry): not activated → activate; activated →
    report status only, never re-load; broken → report cause and recovery commands, **never load blindly**;
 4. **Zero-`reboot` iron rule**: every module script is free of `reboot` / `svc power reboot` /
@@ -504,11 +535,31 @@ Prebuilt `.zip` / `.ko` artifacts **never enter git**; they are published on the
 | `xring-o1-droidspaces-userns-v35-v1.2.5-antibrick.zip` | `7d95ab5009f131c98287630c09b82f62e2673bff2f899326d31ca41d6e3b356e` |
 | `xring-o1-droidspaces-userns-v35-v1.2.5-antibrick.zip.sha256` | (run `sha256sum -c` against the row above) |
 | `xring-o1-droidspaces-stable-v1.2.0-antibrick.zip` | `3d5abc2a5d339bb307ce5e2fc438d4c35287e14f40989d509e45c5a988ba3e44` |
-| `xring-o1-droidspaces-userns-v1.2.5-release-bundle.zip` | see `SHA256SUMS` on the Release page |
+| `xring-o1-droidspaces-userns-v1.2.5-release-bundle.zip` | `587ebaca828c803752a8f62c505057b6feb0d3e509cfe916382d36632d613c32` |
+
+> Note: the Release page does **not** publish a separate `SHA256SUMS` asset — the per-asset
+> digests above (matching the Release body) are authoritative.
 
 The formal payloads are compiled with `-ffile-prefix-map` (all build-machine paths in
 DWARF/`__FILE__` remapped to `/ds-v35-build`), and the formal packages are byte-reproducible
 (fixed ZIP timestamps; a second build is byte-identical).
+
+### 7.1 Payload source, baseline and build recipe
+
+- **Source**: the USER_NS v35 payload is ported from upstream
+  [Shikochin/Droidspaces-LKM](https://github.com/Shikochin/Droidspaces-LKM)
+  (baseline commit `8c14b35ce353bf1ddab56150733854e3eb440d68`) and adapted for the
+  XRING O1 stock Android 17 / GKI `6.18.21` kernel.  This repository maintains the
+  antibrick / kCFI / rstat fixes as `patches/0001`–`patches/0005`, applicable `-p1 -F0`
+  with zero fuzz (0004 → 0005 chain cleanly).
+- **Baseline**: the formal payload was verified on the `g284` (`…g284297031c53…`) device;
+  `g1d099` is a whitelisted target but has no recorded BTF digest yet (see the
+  prerequisite in Section 1).
+- **Build recipe**: clang-21 toolchain, `-ffile-prefix-map=$root=/ds-v35-build`
+  (no build-machine paths inside the payloads), fixed ZIP timestamps → byte-reproducible.
+  `.ko` files never enter git; they ship via the Release and are byte-verified through
+  `kernel/SHA256SUMS` plus the SHA-256 constants in the installer / loader — once at
+  install time and again before every load.
 
 ---
 
@@ -527,10 +578,10 @@ DWARF/`__FILE__` remapped to `/ds-v35-build`), and the formal packages are byte-
 │   └── 0005-userns-rstat-null-guard.patch
 ├── antibrick/                    # antibrick module project (sources & scripts only, no prebuilt binaries)
 │   ├── ds-preflight/             # 8-gate preflight C sources / Makefile / tests
-│   ├── modules/stable/           # stable-tier v1.2.0 module scripts
+│   ├── modules/stable/           # stable-tier v1.2.0 module scripts (customize/post-fs-data/service etc.; no action.sh — the tri-state "Run" entry exists only in the enhanced tier)
 │   ├── modules/userns/           # enhanced-tier v1.2.5 module scripts + bin/ (ds-userns-on, ds-guard, ds-fix-container-systemd)
 │   ├── package-antibrick.py      # packager (privacy assertions + zero-reboot assertions + byte reproducibility)
-│   ├── test-antibrick.sh         # 201 unit tests
+│   ├── test-antibrick.sh         # unit-test suite, three measurement modes: (1) fresh offline clone = 176 passed / 9 skipped / 0 failed; (2) external LKM source tree present, no dist/ artifacts = 191 passed / 7 skipped / 0 failed; (3) full freeze run (dist/ artifacts + prebuilt .ko + external tree) = 201 passed / 0 failed (the v1.2.5 freeze snapshot; the current tree carries additional cases, so its full-mode count is >=201). SKIP = that environment item is absent; never a FAIL and never changes the exit code
 │   └── tools/                    # audit-kcfi.py, ds-exec-directory-fix.sh
 └── docs/
     ├── README-v1.2.5.md          # v1.2.5 formal release notes

@@ -143,14 +143,26 @@ fi
 say '状态：未激活（droidspaces_ns 未驻留）'
 say '正在调用 bin/ds-userns-on 激活 5 个模块……'
 hr
+# Read the armed counter before and after the call: only an actual increment
+# means the kernel payload was armed.  ds-userns-on can fail before arming
+# (root check, single-backend rule, payload hash gates, ds-preflight), and in
+# that case claiming "the sentinel stays armed" would be a lie that sends the
+# operator hunting for a breaker event that can never happen.
+armed_before=$(ds_guard_get armed_seq)
 sh "$MODDIR/bin/ds-userns-on"
 rc=$?
+armed_after=$(ds_guard_get armed_seq)
 hr
 
 if [ "$rc" -ne 0 ]; then
     say "激活失败（ds-userns-on 退出码 $rc）。"
-    say '哨兵保持 armed，下次开机会自动熔断以保护设备。'
-    say '排查原因后可执行 ds-guard reset 清除哨兵。'
+    if [ "$armed_after" -gt "$armed_before" ]; then
+        say '哨兵保持 armed，下次开机会自动熔断以保护设备。'
+        say '排查原因后可执行 ds-guard reset 清除哨兵。'
+    else
+        say '哨兵未 arm（尚未加载内核载荷，下次开机不会触发熔断）。'
+        say '失败发生在哈希校验或预检阶段；修复原因后直接重新点击「运行」即可，无需 ds-guard reset。'
+    fi
     exit "$rc"
 fi
 

@@ -422,6 +422,22 @@ static int g_strict_oops;
 static int g_require_l1;
 static int g_downgrade_l0;
 
+/* Keys an explicit CLI option already set: a config file must never clobber
+ * them, no matter where --config sits on the command line. */
+#define CLI_PAYLOAD     (1u << 0)
+#define CLI_PAYLOAD_SHA (1u << 1)
+#define CLI_SYMBOLS     (1u << 2)
+#define CLI_DATA_DIR    (1u << 3)
+#define CLI_MIN_FREE    (1u << 4)
+#define CLI_PIDNS       (1u << 5)
+#define CLI_STRICT      (1u << 6)
+static unsigned g_cli_keys;
+/* Config files are queued during argument parsing and applied afterwards, so
+ * their relative order to the CLI options cannot affect precedence. */
+#define MAX_CONFIGS 8
+static const char *g_config_paths[MAX_CONFIGS];
+static int g_config_count;
+
 /* Built in whitelist: the two audited Android 17 / 6.18.21 O1 releases. */
 static const char *const g_builtin_release[] = {
 	"6.18.21-android17-5-g284297031c53-abogki553682993-4k",
@@ -523,19 +539,26 @@ static void load_config(const char *path)
 				rel = key + 11;
 			add_btf(rel, val);
 		} else if (strcmp(key, "symbols") == 0) {
-			g_symbols_file = strdup(val);
+			if (!(g_cli_keys & CLI_SYMBOLS))
+				g_symbols_file = strdup(val);
 		} else if (strcmp(key, "payload") == 0) {
-			g_payload = strdup(val);
+			if (!(g_cli_keys & CLI_PAYLOAD))
+				g_payload = strdup(val);
 		} else if (strcmp(key, "payload_sha256") == 0) {
-			g_payload_sha = strdup(val);
+			if (!(g_cli_keys & CLI_PAYLOAD_SHA))
+				g_payload_sha = strdup(val);
 		} else if (strcmp(key, "data_dir") == 0) {
-			g_data_dir = strdup(val);
+			if (!(g_cli_keys & CLI_DATA_DIR))
+				g_data_dir = strdup(val);
 		} else if (strcmp(key, "min_free_mib") == 0) {
-			g_min_free_mib = strtoull(val, NULL, 10);
+			if (!(g_cli_keys & CLI_MIN_FREE))
+				g_min_free_mib = strtoull(val, NULL, 10);
 		} else if (strcmp(key, "pidns_init_inode") == 0) {
-			g_pidns_expect = strdup(val);
+			if (!(g_cli_keys & CLI_PIDNS))
+				g_pidns_expect = strdup(val);
 		} else if (strcmp(key, "strict_panic_on_oops") == 0) {
-			g_strict_oops = atoi(val) ? 1 : 0;
+			if (!(g_cli_keys & CLI_STRICT))
+				g_strict_oops = atoi(val) ? 1 : 0;
 		}
 	}
 	fclose(f);
@@ -891,6 +914,7 @@ static int gate_payload(void)
 {
 	struct statvfs vfs;
 	unsigned long long free_mib;
+	unsigned long long avail, frsize, bytes;
 	char hex[65];
 	const char *data = rooted(g_data_dir);
 
@@ -918,7 +942,26 @@ static int gate_payload(void)
 			 "cannot statvfs %s: %s", data, strerror(errno));
 		return DS_E_SPACE;
 	}
-	free_mib = (unsigned long long)vfs.f_bavail * vfs.f_frsize / (1024ULL * 1024ULL);
+	/* Fail closed on a filesystem that cannot report its free space: some
+	 * sandboxed / FUSE / network layers fill unknown fields with ~0 (read
+	 * back as a negative block count).  A naive (u64)f_bavail * f_frsize
+	 * then overflows and the gate misreads "unknown" as "petabytes free". */
+	frsize = (unsigned long long)vfs.f_frsize;
+	avail = (unsigned long long)vfs.f_bavail;
+	if (frsize == 0) {
+		gate_set(7, "payload", "FAIL", DS_E_SPACE,
+			 "%s: statvfs reported f_frsize=0; free space unknown", data);
+		return DS_E_SPACE;
+	}
+	bytes = avail * frsize;
+	if (avail != 0 && bytes / frsize != avail) {
+		gate_set(7, "payload", "FAIL", DS_E_SPACE,
+			 "%s: statvfs free block count is not trustworthy "
+			 "(%llu blocks x %lu block size overflowed); free space unknown",
+			 data, avail, vfs.f_frsize);
+		return DS_E_SPACE;
+	}
+	free_mib = bytes / (1024ULL * 1024ULL);
 	if (free_mib <= g_min_free_mib) {
 		gate_set(7, "payload", "FAIL", DS_E_SPACE,
 			 "%s has %llu MiB free, need > %llu MiB", data, free_mib,
@@ -987,21 +1030,24 @@ static int parse_args(int argc, char **argv)
 		} else if (strcmp(a, "--allow-release") == 0 && v) {
 			add_allow(v); i++;
 		} else if (strcmp(a, "--config") == 0 && v) {
-			load_config(v); i++;
+			if (g_config_count < MAX_CONFIGS)
+				g_config_paths[g_config_count++] = v;
+			i++;
 		} else if (strcmp(a, "--symbols") == 0 && v) {
-			g_symbols_file = v; i++;
+			g_symbols_file = v; g_cli_keys |= CLI_SYMBOLS; i++;
 		} else if (strcmp(a, "--payload") == 0 && v) {
-			g_payload = v; i++;
+			g_payload = v; g_cli_keys |= CLI_PAYLOAD; i++;
 		} else if (strcmp(a, "--payload-sha256") == 0 && v) {
-			g_payload_sha = v; i++;
+			g_payload_sha = v; g_cli_keys |= CLI_PAYLOAD_SHA; i++;
 		} else if (strcmp(a, "--data-dir") == 0 && v) {
-			g_data_dir = v; i++;
+			g_data_dir = v; g_cli_keys |= CLI_DATA_DIR; i++;
 		} else if (strcmp(a, "--min-free-mib") == 0 && v) {
-			g_min_free_mib = strtoull(v, NULL, 10); i++;
+			g_min_free_mib = strtoull(v, NULL, 10);
+			g_cli_keys |= CLI_MIN_FREE; i++;
 		} else if (strcmp(a, "--pidns-init-inode") == 0 && v) {
-			g_pidns_expect = v; i++;
+			g_pidns_expect = v; g_cli_keys |= CLI_PIDNS; i++;
 		} else if (strcmp(a, "--strict-panic-on-oops") == 0) {
-			g_strict_oops = 1;
+			g_strict_oops = 1; g_cli_keys |= CLI_STRICT;
 		} else if (strcmp(a, "--require-l1") == 0) {
 			g_require_l1 = 1;
 		} else if (strcmp(a, "--no-btf-check") == 0) {
@@ -1022,6 +1068,12 @@ static int parse_args(int argc, char **argv)
 			return DS_E_USAGE;
 		}
 	}
+
+	/* Config files apply after the whole command line has been parsed: an
+	 * explicit CLI option always wins over a config key, whatever the order
+	 * in which both appear. */
+	for (i = 0; i < g_config_count; i++)
+		load_config(g_config_paths[i]);
 	return 0;
 }
 

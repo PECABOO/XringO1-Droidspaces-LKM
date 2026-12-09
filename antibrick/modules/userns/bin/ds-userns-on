@@ -25,8 +25,13 @@
 # ds_devtmpfs is [permanent]: it cannot be unloaded once loaded, only a full
 # restart removes it.  It is therefore loaded last, and uninstall.sh says so.
 #
-# On any failure the sentinel stays armed, so the next boot disables the
-# module instead of retrying a load that already failed once.
+# Failure handling is two-phase.  Anything that fails before the sentinel is
+# armed (root check, single-backend rule, payload hash gates, ds-preflight)
+# leaves the counters untouched, so the next boot does NOT trip the breaker;
+# fix the cause and simply retry.  Once ds_guard_bump armed_seq has run (the
+# loader is about to be called), any failure leaves the sentinel armed, so the
+# next boot trips the breaker instead of retrying a load that already failed
+# once.
 
 MODDIR=$(cd -- "${0%/*}/.." 2>/dev/null && pwd)
 [ -n "$MODDIR" ] || MODDIR=${0%/*}/..

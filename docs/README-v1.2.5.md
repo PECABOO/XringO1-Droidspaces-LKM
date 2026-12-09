@@ -123,6 +123,11 @@ cgroup-ns 树上**，并发的 nstree 消费者（`listns()`、proc-ns readdir�
   `bin/ds-fix-container-systemd`、SHA-256 逐字节校验、**全部脚本零
   `reboot` / `svc power reboot` / `setprop ctl.restart`**（打包器 + 201 项单测双重断言，
   `test-antibrick.sh` **201 passed / 0 failed = 100% PASS**）。
+  口径说明：该 201 项为 **v1.2.5 封版快照**的全量跑法（`dist/` 正式产物 + 预编译 `.ko` 载荷 +
+  外部 LKM 源码树齐全）断言计数。另有两档可复现口径：外部 LKM 源码树在场但无 `dist/`
+  产物时 **191 passed / 7 skipped / 0 failed**；连外部源码树也没有的 **fresh clone 离线自包含**
+  跑法为 **176 passed / 9 skipped / 0 failed**。产物/外部树相关用例一律计 **SKIP**
+  （不计 FAIL、不影响退出码），载荷哈希闸门则通过合成哑载荷在 staged 副本中真实执行。
 
 ---
 
@@ -278,8 +283,10 @@ A：默认 `mode=l0` 只预检不激活。点一次「运行」或执行 `ds-use
 A：那是你在 KernelSU 里手动关掉了模块。在管理器里重新启用即可。
 
 **Q：会不会自己重启我的平板？**
-A：不会。全部脚本零 `reboot` / `svc power reboot` / `setprop ctl.restart`，打包器与 201 项单测都会拦。
-重启只可能来自你自己或系统本身。
+A：不会。全部脚本零 `reboot` / `svc power reboot` / `setprop ctl.restart`，打包器与 201 项单测都会拦
+（口径：201 项为封版时含 `dist/` 产物 + 预编译载荷 + 外部源码树的全量跑法；无 `dist/` 产物时
+191 passed / 7 skipped / 0 failed，fresh clone 离线自包含跑法 176 passed / 9 skipped / 0 failed，
+产物与外部树相关用例计 SKIP，不计 FAIL）。重启只可能来自你自己或系统本身。
 
 **Q：从 v1.2.2 / v1.2.4 直接升级要做什么？**
 A：直接在 KernelSU 里安装 v1.2.5 zip 覆盖更新即可；载荷与 `USERNS_HASH` 均已同步，

@@ -19,6 +19,7 @@ REL_BOGUS=6.18.21-android17-5-gdeadbeefdead-abogki000000000-4k
 
 PASS=0
 FAIL=0
+SKIP=0
 CASE=
 
 mkdir -p "$ROOT/../.work"
@@ -29,6 +30,10 @@ ok() { PASS=$((PASS + 1)); }
 bad() {
     FAIL=$((FAIL + 1))
     printf 'FAIL [%s] %s\n' "$CASE" "$*" >&2
+}
+skip() {
+    SKIP=$((SKIP + 1))
+    printf 'SKIP [%s] %s\n' "$CASE" "$*" >&2
 }
 
 # run <expected-exit> <args...>; captures stdout/stderr in $OUT
@@ -354,8 +359,16 @@ run 17 $(base_args "$R" "$C") --no-symbol-check \
     --payload "$R/absent.ko" --payload-sha256 "$SHA"
 
 CASE=gate8-fail-space
+# The threshold must be derived from the filesystem that actually hosts the
+# mock root.  A fixed absolute value (the old 999999999) only forces a FAIL on
+# filesystems that report less free space than that value, so on a large volume
+# - or a mount that fabricates a huge f_bavail (some overlay / network / FUSE
+# filesystems) - gate 8 legitimately passed and this case wrongly exited 0.
+# df -Pm floors f_bavail * f_frsize to MiB, so +2 always lands above the real
+# free space and the gate must fail with DS_E_SPACE (18) on any filesystem.
+SPACE_MIB=$(df -Pm "$R/data" | awk 'NR==2{print $4}')
 # shellcheck disable=SC2046
-run 18 $(base_args "$R" "$C") --no-symbol-check --min-free-mib 999999999
+run 18 $(base_args "$R" "$C") --no-symbol-check --min-free-mib $((SPACE_MIB + 2))
 contains "free"
 
 CASE=gate8-fail-no-data
@@ -414,6 +427,84 @@ CASE=usage-missing-value
 run 2 --root
 
 # --------------------------------------------------------------------------
-printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+# 10. regression: statvfs "unknown free space" must fail closed (exit 18)
+#
+# Some sandboxed / FUSE / network filesystems report their free-block count as
+# unknown (f_bavail filled with ~0, read back as a negative count).  A naive
+# (u64)f_bavail * f_frsize overflows and the gate used to misread that as
+# petabytes of free space, so gate 8 wrongly PASSED.  Reproduced here with an
+# LD_PRELOAD statvfs shim; skipped when no compiler or preload is available.
+# --------------------------------------------------------------------------
+CASE=gate8-fail-unknown-free-space
+SHIM=$WORK/shim-statvfs.so
+cat >"$WORK/shim-statvfs.c" <<'EOF'
+#define _GNU_SOURCE
+#include <sys/statvfs.h>
+#include <dlfcn.h>
+#include <stdlib.h>
+int statvfs(const char *path, struct statvfs *buf)
+{
+    int (*real)(const char *, struct statvfs *) = dlsym(RTLD_NEXT, "statvfs");
+    int rc = real(path, buf);
+    if (rc == 0)
+        buf->f_bavail = (fsblkcnt_t)-1; /* "unknown", as FUSE layers report */
+    return rc;
+}
+EOF
+# Thresholds are always derived from the real filesystem hosting the mock root;
+# a fixed constant would reintroduce exactly the bug this case pins down.
+SPACE_MIB=$(df -Pm "$R/data" | awk 'NR==2{print $4}')
+if cc -O2 -fPIC -shared -o "$SHIM" "$WORK/shim-statvfs.c" -ldl 2>/dev/null; then
+    OUT=$(LD_PRELOAD="$SHIM" "$BIN" $(base_args "$R" "$C") --no-symbol-check \
+        --min-free-mib $((SPACE_MIB + 2)) 2>&1)
+    RC=$?
+    if [ "$RC" -eq 18 ] && printf '%s' "$OUT" | grep -q 'not trustworthy'; then
+        ok
+    else
+        bad "exit $RC, want 18 (fail closed on unknown free space) :: $OUT"
+    fi
+    # Sanity: with the shim gone the same threshold still fails with 18, but
+    # for the plain "not enough free space" reason.  LD_PRELOAD is cleared
+    # explicitly: the suite itself may have been started under a preload.
+    OUT=$(env -u LD_PRELOAD "$BIN" $(base_args "$R" "$C") --no-symbol-check \
+        --min-free-mib $((SPACE_MIB + 2)) 2>&1)
+    RC=$?
+    if [ "$RC" -eq 18 ] && printf '%s' "$OUT" | grep -q 'has .* MiB free, need'; then
+        ok
+    else
+        bad "exit $RC, want 18 without the shim :: $OUT"
+    fi
+else
+    skip "cc or LD_PRELOAD unavailable; overflow regression not exercised here"
+fi
+
+# --------------------------------------------------------------------------
+# 11. regression: an explicit CLI option must beat the config file no matter
+# where --config appears on the command line.
+#
+# The parser used to call load_config() inline, so `--min-free-mib X --config
+# FILE` let the config's min_free_mib=64 silently undo the operator's (or the
+# test's) explicit threshold.  That order-dependent clobbering is what let the
+# old gate8-fail-space case pass on large filesystems.
+# --------------------------------------------------------------------------
+CASE=cli-overrides-config-any-order
+SPACE_MIB=$(df -Pm "$R/data" | awk 'NR==2{print $4}')
+BIG=$((SPACE_MIB + 2))
+# shellcheck disable=SC2046
+OUT=$("$BIN" --root "$R" --min-free-mib "$BIG" --config "$C" --no-symbol-check 2>&1)
+RC=$?
+[ "$RC" -eq 18 ] && ok || bad "CLI before --config: exit $RC, want 18 :: $OUT"
+# shellcheck disable=SC2046
+OUT=$("$BIN" --root "$R" --config "$C" --min-free-mib "$BIG" --no-symbol-check 2>&1)
+RC=$?
+[ "$RC" -eq 18 ] && ok || bad "CLI after --config: exit $RC, want 18 :: $OUT"
+# The config value must still apply when the CLI stays silent.
+# shellcheck disable=SC2046
+OUT=$("$BIN" --root "$R" --config "$C" --no-symbol-check 2>&1)
+RC=$?
+[ "$RC" -eq 0 ] && ok || bad "config-only threshold: exit $RC, want 0 :: $OUT"
+
+# --------------------------------------------------------------------------
+printf '\n%d passed, %d skipped, %d failed\n' "$PASS" "$SKIP" "$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1
 exit 0

@@ -18,6 +18,10 @@ set -u
 
 HERE=$(cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$HERE
+# Repository root (this script lives in <repo>/antibrick/): the patches/
+# directory and dist/ archives hang off the repository root, not off
+# antibrick/, so every reference below must go through $REPO.
+REPO=$(cd -- "$ROOT/.." && pwd)
 HOST_PREFLIGHT=$ROOT/ds-preflight/build/ds-preflight-host
 mkdir -p "$ROOT/.work"
 WORK=$(mktemp -d "$ROOT/.work/antibrick.XXXXXX") || exit 1
@@ -25,12 +29,20 @@ trap 'rm -rf "$WORK"' EXIT
 
 PASS=0
 FAIL=0
+SKIP=0
 CASE=
 
 ok() { PASS=$((PASS + 1)); }
 bad() {
     FAIL=$((FAIL + 1))
     printf 'FAIL [%s] %s\n' "$CASE" "$*" >&2
+}
+# skip <reason>: the checked artefact (dist/ archive, pristine external LKM
+# source tree, prebuilt payload) does not exist in a fresh clone.  Counted as
+# SKIP, never as FAIL, and never changes the exit code.
+skip() {
+    SKIP=$((SKIP + 1))
+    printf 'SKIP [%s] %s\n' "$CASE" "$*" >&2
 }
 check() {
     local desc=$1
@@ -150,6 +162,26 @@ stage_module() {
         printf 'btf_sha256.%s=%s\n' "$REL" "$(sha256sum "$MOCK/sys/kernel/btf/vmlinux" | awk '{print $1}')"
         printf 'data_dir=/data\nmin_free_mib=64\npidns_init_inode=4026531836\n'
     } >"$MOD/etc/preflight.conf"
+
+    # Fresh clones carry no prebuilt .ko payloads (binaries never enter git).
+    # When a payload is missing, synthesize a dummy one in the STAGED copy only
+    # -- the source tree is never touched -- and rewrite the staged hash
+    # references (kernel/SHA256SUMS plus the pinned hashes in service.sh /
+    # customize.sh / ds-userns-on), so the SHA-256 gate and the whole load
+    # path below it are exercised for real instead of being skipped.
+    local _sums=$MOD/kernel/SHA256SUMS _name _ko _want _new _f
+    while read -r _want _name; do
+        [ -n "$_name" ] || continue
+        _ko=$MOD/kernel/$_name
+        [ -f "$_ko" ] && continue
+        printf 'dummy antibrick test payload: %s\n' "$_name" >"$_ko"
+        _new=$(sha256sum "$_ko" | awk '{print $1}')
+        local _targets=("$MOD/kernel/SHA256SUMS" "$MOD"/*.sh)
+        for _f in "$MOD"/bin/ds-guard "$MOD"/bin/ds-userns-on; do
+            [ -f "$_f" ] && _targets+=("$_f")
+        done
+        sed -i "s/$_want/$_new/g" "${_targets[@]}"
+    done <"$_sums"
 }
 
 run_script() { # run_script <script> [args...]
@@ -400,6 +432,35 @@ check "action.sh prints status.txt" grep -q 'status.txt：\[已激活\]' "$WORK/
 expect_eq "$(wc -l <"$MOCK/proc/modules")" "$before_mods"
 expect_eq "$(grep -c 'insmod' "$MOD/load.log" 2>/dev/null || true)" "$before_insmod"
 
+CASE=action-fail-before-arm
+new_mock
+stage_module userns
+rm -rf "$MOCK/data/adb/modules/xring_o1_droidspaces"
+# Corrupt one staged payload so ds-userns-on dies inside the SHA-256 gate,
+# i.e. BEFORE the sentinel is ever armed.
+printf 'corrupted payload\n' >"$MOD/kernel/ds_macvlan.ko"
+run_script "$MOD/action.sh" >"$WORK/24b.out" 2>&1
+rc=$?
+check "activation fails on the hash gate" test "$rc" -ne 0
+check "action.sh says the sentinel was NOT armed" grep -q '哨兵未 arm' "$WORK/24b.out"
+check "armed_seq stays 0 on a pre-arm failure" test "$(seq_of armed_seq)" = 0
+check "no disable file (breaker must not trip on a pre-arm failure)" test ! -f "$MOD/disable"
+check "no misleading armed message" bash -c "! grep -q '哨兵保持 armed' '$WORK/24b.out'"
+
+CASE=action-fail-after-arm
+new_mock
+stage_module userns
+rm -rf "$MOCK/data/adb/modules/xring_o1_droidspaces"
+# The fake loader refuses every insmod, so ds-userns-on arms the sentinel and
+# then dies on the mandatory core payload.
+DS_FAKE_KSUD_FAIL=1 run_script "$MOD/action.sh" >"$WORK/24c.out" 2>&1
+rc=$?
+check "activation fails after arming" test "$rc" -ne 0
+check "action.sh says the sentinel stays armed" grep -q '哨兵保持 armed' "$WORK/24c.out"
+check "armed_seq > ok_seq after a post-arm failure" \
+    test "$(seq_of armed_seq)" -gt "$(seq_of ok_seq)"
+check "no misleading not-armed message" bash -c "! grep -q '哨兵未 arm' '$WORK/24c.out'"
+
 # ---------------------------------------------------------------------------
 # 6c. ds-fix-container-systemd: idempotent apply and one-shot revert
 # ---------------------------------------------------------------------------
@@ -495,10 +556,25 @@ for f in "$ROOT"/modules/*/post-fs-data.sh; do
     if grep -q 'insmod' "$f"; then bad "insmod in $f"; else ok; fi
 done
 
+CASE=interactive-entry-exec-bits
+# The interactive entry points are called directly by operators and by the
+# KernelSU "Run" button, so the git index must carry mode 100755 (customize.sh
+# chmods them again on device, but a source checkout should be executable too).
+check "userns action.sh is executable" test -x "$ROOT/modules/userns/action.sh"
+check "userns bin/ds-fix-container-systemd is executable" \
+    test -x "$ROOT/modules/userns/bin/ds-fix-container-systemd"
+check "userns bin/ds-userns-on is executable" test -x "$ROOT/modules/userns/bin/ds-userns-on"
+check "userns bin/ds-guard is executable" test -x "$ROOT/modules/userns/bin/ds-guard"
+check "stable bin/ds-guard is executable" test -x "$ROOT/modules/stable/bin/ds-guard"
+
 CASE=archives-exist
-for z in "$ROOT"/dist/*.zip; do
-    [ -f "$z" ] && ok || bad "missing $z"
-done
+if [ ! -d "$ROOT/dist" ] || ! ls "$ROOT"/dist/*.zip >/dev/null 2>&1; then
+    skip "no dist/ archives in a fresh clone (binaries stay out of git); run package-antibrick.py first for full coverage"
+else
+    for z in "$ROOT"/dist/*.zip; do
+        [ -f "$z" ] && ok || bad "missing $z"
+    done
+fi
 
 CASE=userns-archive-contents
 ZIP=$ROOT/dist/xring-o1-droidspaces-userns-v35-v1.2.5-antibrick.zip
@@ -513,7 +589,7 @@ if [ -f "$ZIP" ]; then
     check "ds-fix-container-systemd stored 0755" bash -c \
         "unzip -Z '$ZIP' bin/ds-fix-container-systemd | grep -q '^-rwxr-xr-x'"
 else
-    bad "missing $ZIP"
+    skip "missing $ZIP (fresh clone: build it with package-antibrick.py)"
 fi
 
 CASE=privacy-scan
@@ -531,8 +607,12 @@ V125_ZIP=$ROOT/dist/xring-o1-droidspaces-userns-v35-v1.2.5-antibrick.zip
 V125_KO=$ROOT/modules/userns/kernel/droidspaces-ns-o1-fuse-pidref-v35-current.ko
 
 CASE=v125-payload-hash
-check "ns payload on disk carries the audited v1.2.5 digest" \
-    bash -c "sha256sum '$V125_KO' | grep -q '^$V125_KO_HASH'"
+if [ -f "$V125_KO" ]; then
+    check "ns payload on disk carries the audited v1.2.5 digest" \
+        bash -c "sha256sum '$V125_KO' | grep -q '^$V125_KO_HASH'"
+else
+    skip "prebuilt ns payload absent in a fresh clone (binaries stay out of git); staged-copy digest gate is exercised via the dummy payload"
+fi
 check "kernel/SHA256SUMS pins the v1.2.5 digest" \
     grep -q "$V125_KO_HASH" "$ROOT/modules/userns/kernel/SHA256SUMS"
 check "customize.sh verifies the v1.2.5 digest" \
@@ -548,8 +628,12 @@ check "no stale v1.2.4 digest left anywhere in modules/userns" \
 
 CASE=v125-legacy-zips-preserved
 V124_LEGACY=$ROOT/dist/xring-o1-droidspaces-userns-v35-v1.2.4-antibrick.zip
-check "v1.2.4 zip still present with its original digest" \
-    bash -c "sha256sum '$V124_LEGACY' | grep -q '^be546927d03984ccc2d582c4df1695024c78cb1c76d491ec1f207d633d873d51'"
+if [ -f "$V124_LEGACY" ]; then
+    check "v1.2.4 zip still present with its original digest" \
+        bash -c "sha256sum '$V124_LEGACY' | grep -q '^be546927d03984ccc2d582c4df1695024c78cb1c76d491ec1f207d633d873d51'"
+else
+    skip "v1.2.4 archive absent in a fresh clone (dist/ artefacts are Release-only)"
+fi
 
 CASE=v125-module-metadata
 PROP=$ROOT/modules/userns/module.prop
@@ -580,28 +664,40 @@ if [ -f "$V125_ZIP" ]; then
         bash -c "! grep -rInE '(^|[;&|[:space:]])(reboot|svc power reboot|setprop ctl\\.(restart|boot)|pkill -f|killall)([[:space:]]|\$)' '$WORK124'"
     rm -rf "$WORK124"
 else
-    bad "missing $V125_ZIP"
+    skip "missing $V125_ZIP (fresh clone: build it with package-antibrick.py)"
 fi
 
 CASE=v124-legacy-zips-preserved
 V122=$ROOT/dist/xring-o1-droidspaces-userns-v35-v1.2.2-antibrick.zip
-check "v1.2.2 zip still present with its original digest" \
-    bash -c "sha256sum '$V122' | grep -q '^ea274bf7eb410136dd1f62b25a32a547cba0b6b5f2bf3c727d4216735864be92'"
-check "stable v1.2.0 zip still present with its original digest" \
-    bash -c "sha256sum '$ROOT/dist/xring-o1-droidspaces-stable-v1.2.0-antibrick.zip' | grep -q '^3d5abc2a5d339bb307ce5e2fc438d4c35287e14f40989d509e45c5a988ba3e44'"
+if [ -f "$V122" ]; then
+    check "v1.2.2 zip still present with its original digest" \
+        bash -c "sha256sum '$V122' | grep -q '^ea274bf7eb410136dd1f62b25a32a547cba0b6b5f2bf3c727d4216735864be92'"
+else
+    skip "v1.2.2 archive absent in a fresh clone (dist/ artefacts are Release-only)"
+fi
+STABLE_ZIP=$ROOT/dist/xring-o1-droidspaces-stable-v1.2.0-antibrick.zip
+if [ -f "$STABLE_ZIP" ]; then
+    check "stable v1.2.0 zip still present with its original digest" \
+        bash -c "sha256sum '$STABLE_ZIP' | grep -q '^3d5abc2a5d339bb307ce5e2fc438d4c35287e14f40989d509e45c5a988ba3e44'"
+else
+    skip "stable v1.2.0 archive absent in a fresh clone (dist/ artefacts are Release-only)"
+fi
 
 CASE=v124-0004-patch
-P4=$ROOT/patches/0004-port618-typeid-aware-16b-adrp-stub.patch
+P4=$REPO/patches/0004-port618-typeid-aware-16b-adrp-stub.patch
 check "0004 patch exists" test -f "$P4"
 check "0004 header documents the typeid root cause" \
     grep -q 'set_lookup' "$P4" && grep -q 'net_ns_get_ownership' "$P4"
 check "0004 header documents patch_limit = size - 4" \
     grep -q 'sizeof(u32) ? size - sizeof(u32)' "$P4"
 # The pristine LKM source tree lives next to this repo; locate it without
-# hard-coding its name so this suite stays self-contained.
-PARENT=$(cd "$ROOT/.." && pwd)
+# hard-coding its name so this suite stays self-contained.  A fresh clone
+# without that tree skips the apply checks instead of failing.
+PARENT=$(cd "$REPO/.." && pwd)
 LKM_SRC=$(cd "$PARENT" && ls -d Droidspaces-O1-*-20261208/Droidspaces-LKM 2>/dev/null | head -1)
-check "pristine LKM source tree found next to the repo" test -n "$LKM_SRC"
+if [ -z "$LKM_SRC" ]; then
+    skip "pristine LKM source tree not found next to the repo; 0004 apply checks skipped"
+fi
 if [ -n "$LKM_SRC" ]; then
     P4WORK=$(mktemp -d "$ROOT/.work/p4.XXXXXX")
     mkdir -p "$P4WORK/src/port618"
@@ -620,7 +716,7 @@ if [ -n "$LKM_SRC" ]; then
 fi
 
 CASE=v125-0005-patch
-P5=$ROOT/patches/0005-userns-rstat-null-guard.patch
+P5=$REPO/patches/0005-userns-rstat-null-guard.patch
 check "0005 patch exists" test -f "$P5"
 check "0005 header documents the NULL+0x20 root cause" \
     grep -q 'ldr x10, \[x12, #0x20\]' "$P5"
@@ -628,6 +724,9 @@ check "0005 header documents both unguarded call sites" \
     grep -q 'css_rstat_updated_list' "$P5" && grep -q '__css_process_update_tree' "$P5"
 check "0005 header documents the CSS_RELEASED release-path exception" \
     grep -q 'css_release_work_fn() sets CSS_RELEASED \*before\*' "$P5"
+if [ -z "$LKM_SRC" ]; then
+    skip "pristine LKM source tree not found next to the repo; 0005 apply/chain checks skipped"
+fi
 if [ -n "$LKM_SRC" ]; then
     P5WORK=$(mktemp -d "$ROOT/.work/p5.XXXXXX")
     mkdir -p "$P5WORK/src/port618" "$P5WORK/src/userns"
@@ -663,12 +762,13 @@ if [ -n "$LKM_SRC" ]; then
     cp "$PARENT/$LKM_SRC/src/userns/live.h" "$P5CHAIN/src/userns/live.h"
     cp "$PARENT/$LKM_SRC/src/userns/live-cgroup.c" "$P5CHAIN/src/userns/live-cgroup.c"
     cp "$PARENT/$LKM_SRC/Makefile" "$P5CHAIN/Makefile"
-    (cd "$P5CHAIN" && patch -s -p1 -F0 < "$ROOT/patches/0004-port618-typeid-aware-16b-adrp-stub.patch" \
+    (cd "$P5CHAIN" && patch -s -p1 -F0 < "$REPO/patches/0004-port618-typeid-aware-16b-adrp-stub.patch" \
         && patch -s -p1 -F0 < "$P5" >/dev/null 2>&1)
     check "0004 then 0005 chain applies cleanly -p1 -F0" test $? -eq 0
     rm -rf "$P5WORK" "$P5CHAIN"
 fi
 
-printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+printf '\n%d passed, %d skipped, %d failed\n' "$PASS" "$SKIP" "$FAIL"
+printf '(skips are expected on a fresh clone: dist/ archives, the pristine LKM\nsource tree and prebuilt payloads are not tracked in git)\n'
 [ "$FAIL" -eq 0 ] || exit 1
 exit 0

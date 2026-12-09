@@ -28,7 +28,10 @@
   （`systemd-run --scope` ×91、容器内 `unshare -Ur` ×90、`bwrap --unshare-user` ×30），
   **0 Oops、0 CFI failure、0 冷复位**；停容器 + 30 秒静置观测仍 0 复位；
   防护计数压测期 `pos_released_css` 拦截 3119 次。
-- 携带 v1.2.4 全部能力零删减；`test-antibrick.sh` 201 passed / 0 failed。
+- 携带 v1.2.4 全部能力零删减；`test-antibrick.sh` 201 passed / 0 failed
+  （口径：**v1.2.5 封版快照**含 `dist/` 正式产物 + 预编译 `.ko` 载荷 + 外部 LKM 源码树的全量跑法；
+  外部源码树在场但无 `dist/` 产物时 191 passed / 7 skipped / 0 failed；fresh clone 离线
+  自包含跑法 176 passed / 9 skipped / 0 failed；产物/外部树相关用例计 SKIP，不计 FAIL）。
 - 载荷 `droidspaces-ns-o1-fuse-pidref-v35-current.ko` SHA-256 `1dd6bf86…8a2934`。
 - 上游回馈：`patches/0004` + `patches/0005` 在 `Droidspaces-LKM` 树根 `-p1 -F0` 零 fuzz，
   0004 → 0005 可链式应用；`patches/0005` 同时附上游内核侧根治 hunk 供评估合入。
@@ -66,7 +69,8 @@
 - `bin/ds-fix-container-systemd`：修复容器 systemd `233/RUNTIME_DIRECTORY`
   （15 个 unit patch + 21 条 tmpfiles，幂等可逆，`--revert` 后 `systemctl --failed` = 0）；
 - 全部脚本零 `reboot` / `svc power reboot` / `setprop ctl.restart`（打包器 + 单测双重断言）；
-- `test-antibrick.sh` 单测体系建立（后续版本演进至 201 项）；
+- `test-antibrick.sh` 单测体系建立（后续版本演进至 201 项全量口径；fresh clone 离线自包含口径
+  为 176 项通过 + 9 项 SKIP）；
 - zip `ea274bf7…64be92`。
 
 ## v1.2.1-antibrick（2026-12-08，过渡档）
