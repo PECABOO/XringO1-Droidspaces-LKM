@@ -43,6 +43,12 @@
 > 本项目**不修改、不刷写任何分区**，全部脚本**零 `reboot` / `svc power reboot` / `setprop ctl.restart`**。
 > 但内核模块加载始终有风险，请先阅读 [第 4 节](#4-防黑砖安全架构) 与 [第 6 节](#6-快速安装--激活--排障)。
 
+> [!IMPORTANT]
+> **⚠️ Anland 版本硬性要求（必看）**：配合本模块使用 Anland 桌面时，请务必安装
+> **[`collegeming/xring-o3-droidspaces-package` Releases](https://github.com/collegeming/xring-o3-droidspaces-package/releases)**
+> 中的 **`5.19` 兼容版（`anland-consumer-compat-5.19.apk`）**，切勿使用其他版本（如原版 5.24 / 5.23 / 6.x），
+> **否则会导致 Droidspaces 无法直接启动 Anland 桌面**（原版在 XRING O1 `xring_gralloc` 上还会触发 `stride=0`）。
+
 ---
 
 <a id="2-核心成果"></a>
@@ -58,7 +64,7 @@
 | **120 轮压测 0 Oops / 0 CFI failure / 0 冷复位**（cgroup + USER_NS 定向压测 + 30 批容器侧 churn） | ✅ |
 | 原厂 `boot_b` 全程未动、`panic_on_oops=1` 未作弊、SHA-256 载荷逐字节校验 | ✅ |
 
-原厂内核 `# CONFIG_USER_NS is not set`，`droidspaces check` 中 PID / IPC / USER namespace 三项为 ✗，
+原厂内核未开启 `CONFIG_PID_NS` / `CONFIG_IPC_NS` / `CONFIG_SYSVIPC` / `CONFIG_USER_NS`，`droidspaces check` 中 PID / IPC / USER namespace 三项为 ✗，
 容器里 systemd 起不来、Docker / Podman / bwrap 全废。本模块用 5 个 `.ko` 在**运行时**把这些能力补回来
 （不改分区、不改系统分区文件）：
 
@@ -154,8 +160,8 @@
 
 ### 6.2 激活
 
-KernelSU 管理器 →「模块」→ 找到模块 → 点 **「运行」**（等价命令行入口为 `sh $M/action.sh`）。
-装好后默认 `mode=l0`：每次开机只做一次预检加载并立即卸载，不驻留、不激活。
+- **增强档 `v1.2.6-antibrick`**：KernelSU 管理器 →「模块」→ 找到模块 → 点 **「运行」**（等价命令行入口为 `sh $M/action.sh`）。装好后默认 `mode=l0`：每次开机只做一次预检加载并立即卸载，不驻留、不激活；
+- **稳定档 `stable-nouserns-v1.2.6`**：开机 `boot_completed` 宽限 30 秒后由 `service.sh` **自动加载**，无「运行」按钮（`action.sh`）。
 
 ```sh
 su
@@ -178,6 +184,7 @@ su -c "dmesg | grep 'rstat guard'"
 
 ### 6.3 排障与取证
 
+- **Droidspaces 无法直接启动 Anland 桌面**：请核对设备安装的是 **[`collegeming/xring-o3-droidspaces-package` Releases](https://github.com/collegeming/xring-o3-droidspaces-package/releases)** 中的 **`5.19` 兼容版（`anland-consumer-compat-5.19.apk`）**，切勿使用其他版本；
 - **黑屏 / 异常后取证**：冷复位后从 `/data/vendor/diag/last_kmsg` 取上一次内核日志，
   连同 `dmesg` 与 `rstat guard` 计数一并上报；`ds-guard breaker.log` 记录熔断原因；
 - **容器 systemd `233/RUNTIME_DIRECTORY`**：
@@ -284,6 +291,7 @@ rstat 防护是**拦截而非根治**——底层生命周期竞争仍需上游�
 
 - [ravindu644/Droidspaces-OSS](https://github.com/ravindu644/Droidspaces-OSS) — Droidspaces 开源实现
 - [SuperTurtleDev/anland](https://github.com/SuperTurtleDev/anland) — Android 侧 Linux 容器前端（anland）
+- [collegeming/xring-o3-droidspaces-package](https://github.com/collegeming/xring-o3-droidspaces-package) — 提供 Droidspaces 必需的 `anland-consumer-compat-5.19.apk` 兼容构建与 XRING GPU 栈参考
 - [tiann/KernelSU](https://github.com/tiann/KernelSU) — KernelSU 内核级 root 方案（LKM 模式）
 - [PECABOO/Droidspaces-Xring-O1](https://github.com/PECABOO/Droidspaces-Xring-O1) — 本项目的直刷内核姊妹仓库
 
@@ -356,6 +364,13 @@ with a full **antibrick safety framework** built in.
 > **free of `reboot` / `svc power reboot` / `setprop ctl.restart`**. Kernel module loading always
 > carries risk — read [Section 4](#4-antibrick-safety-architecture) and [Section 6](#6-quick-start-install--activate--troubleshoot) first.
 
+> [!IMPORTANT]
+> **⚠️ Mandatory Anland Version Requirement**: When pairing this module with an Anland desktop,
+> you **must** install the **`5.19` compatibility release (`anland-consumer-compat-5.19.apk`)** from
+> **[`collegeming/xring-o3-droidspaces-package` Releases](https://github.com/collegeming/xring-o3-droidspaces-package/releases)** —
+> do **not** use other versions (such as stock 5.24 / 5.23 / 6.x), otherwise **Droidspaces cannot
+> directly launch the Anland desktop** (and stock builds also trigger `stride=0` on XRING O1 `xring_gralloc`).
+
 ---
 
 <a id="2-key-results"></a>
@@ -371,7 +386,7 @@ with a full **antibrick safety framework** built in.
 | **120 stress rounds: 0 Oops / 0 CFI failures / 0 cold resets** (cgroup + USER_NS directed stress + 30 container-side churn batches) | ✅ |
 | Stock `boot_b` untouched throughout, `panic_on_oops=1` never disabled, per-payload SHA-256 verification | ✅ |
 
-The stock kernel sets `# CONFIG_USER_NS is not set`, so PID / IPC / USER namespace fail
+The stock kernel disables `CONFIG_PID_NS` / `CONFIG_IPC_NS` / `CONFIG_SYSVIPC` / `CONFIG_USER_NS`, so PID / IPC / USER namespace fail
 `droidspaces check`, containers cannot start systemd, and Docker / Podman / bwrap are all dead.
 This module restores those capabilities **at runtime** with 5 `.ko` payloads
 (no partition changes, no system partition file changes):
@@ -483,9 +498,8 @@ Four layers, working together:
 
 ### 6.2 Activate
 
-KernelSU manager → "Modules" → the module → tap **"Run"** (CLI equivalent: `sh $M/action.sh`).
-After install the default is `mode=l0`: one preflight load per boot, immediately unloaded —
-no residency, no activation.
+- **Enhanced tier `v1.2.6-antibrick`**: KernelSU manager → "Modules" → the module → tap **"Run"** (CLI equivalent: `sh $M/action.sh`). After install the default is `mode=l0`: one preflight load per boot, immediately unloaded — no residency, no activation.
+- **Stable tier `stable-nouserns-v1.2.6`**: auto-loads in `service.sh` ~30 s after `boot_completed` (no "Run" button / `action.sh`).
 
 ```sh
 su
@@ -509,6 +523,7 @@ counted, and released safely at the LKM layer.
 
 ### 6.3 Troubleshooting & Forensics
 
+- **Droidspaces cannot directly launch the Anland desktop**: make sure you installed the **`5.19` compatibility release (`anland-consumer-compat-5.19.apk`)** from **[`collegeming/xring-o3-droidspaces-package` Releases](https://github.com/collegeming/xring-o3-droidspaces-package/releases)** — do not use other versions;
 - **Forensics after a black screen / anomaly**: after a cold reset, pull the previous kernel log
   from `/data/vendor/diag/last_kmsg` and report it together with `dmesg` and the `rstat guard`
   counters; `ds-guard breaker.log` records breaker causes;
@@ -625,6 +640,7 @@ DWARF/`__FILE__` remapped to `/ds-v35-build`), and the formal packages are byte-
 
 - [ravindu644/Droidspaces-OSS](https://github.com/ravindu644/Droidspaces-OSS) — the open-source Droidspaces implementation
 - [SuperTurtleDev/anland](https://github.com/SuperTurtleDev/anland) — the Android-side Linux container frontend (anland)
+- [collegeming/xring-o3-droidspaces-package](https://github.com/collegeming/xring-o3-droidspaces-package) — provides the required `anland-consumer-compat-5.19.apk` Droidspaces-compatible Anland build and XRING GPU stack references
 - [tiann/KernelSU](https://github.com/tiann/KernelSU) — kernel-level root solution (LKM mode)
 - [PECABOO/Droidspaces-Xring-O1](https://github.com/PECABOO/Droidspaces-Xring-O1) — the sister repository for the directly flashed kernel
 
