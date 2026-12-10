@@ -188,7 +188,7 @@ su -c "dmesg | grep 'rstat guard'"
 - **黑屏 / 异常后取证**：冷复位后从 `/data/vendor/diag/last_kmsg` 取上一次内核日志，
   连同 `dmesg` 与 `rstat guard` 计数一并上报；`ds-guard breaker.log` 记录熔断原因；
 - **容器 systemd `233/RUNTIME_DIRECTORY`**：
-  - ** `v1.2.6`**：已在内核层原生根治，新容器无需任何额外操作；此前在 `v1.2.5` 打过 drop-in 的旧容器可执行
+  - **`v1.2.6`**：已在内核层原生根治，新容器无需任何额外操作；此前在 `v1.2.5` 打过 drop-in 的旧容器可执行
     `sh /data/adb/modules/xring_o1_droidspaces_userns/bin/ds-fix-container-systemd <容器名> --revert` 清理旧文件并重启容器；
 - **横屏**：宿主 `settings put system accelerometer_rotation 0` +
   `settings put system user_rotation 1`（用完建议还原）；
