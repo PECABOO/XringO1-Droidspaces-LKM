@@ -6,6 +6,21 @@
 
 **Authors: PECABOO & @ayyy7128**
 
+> [!IMPORTANT]
+> **⚠️ 临时 Root / 提权方案兼容提示（必看）**
+>
+> 若你在**锁 BL / 临时 Root** 环境下（尤其在小米平板 7 Ultra `jinghu` 机型上）遇到以下问题：点击启动容器后前端日志返回 `exit code: 0` 但按钮立刻弹回「启动」、重装正常但重启后无法启动、或必须开启 `noseccomp` 才能启动但随后出现桌面黑屏/打开应用异常——该问题通常源于**所用的临时 Root 提权方案本身**（例如提权上下文、seccomp 限制或重启后模块策略重放异常），而非本仓库内核模块或容器镜像本体故障。
+>
+> 经实测，**换用以下酷安帖子中的提权方案即可正常运行**：
+> 👉 **[酷安临时 Root 提权方案参考帖](https://www.coolapk.com/feed/75269099?s=NTllNjM4MWIzYjRkYWRnNmIxYWQ2NTh6a1670)**
+>
+> *注：该链接指向第三方社区帖子，与本项目无任何隶属或背书关系；任何提权/越狱方案均伴随系统与安全风险，请自行甄别并务必先阅读下方完整免责声明。*
+
+> [!CAUTION]
+> **⚠️ 重要免责与高风险警示（动手前必读）**
+>
+> 本项目为**非官方社区技术研究与实验项目**，涉及**运行时内核模块（LKM）注入、内核 inline hook / kprobe / kCFI 打桩、临时 Root / KernelSU 提权及容器底层能力修改**等极高风险操作。**即使本项目内置了防砖预检与熔断机制，也绝不构成“零风险”或“保证不变砖”的承诺。** 使用、编译、刷入、加载或参考本仓库及外部链接的任意内容，均可能导致**设备永久变砖（硬砖/无法开机）、无限重启、系统崩溃、数据永久丢失、保修与 OTA 失效、支付/银行/风控类应用不可用及安全沙箱弱化**。**一切操作后果与损失均由使用者自行承担；严禁在主力机或未备份的重要设备上使用。** 下载或使用本项目即视为完整接受 **[§10 完整免责声明](#10-免责声明)** 的全部条款。
+
 - **中文目录**
   - [1. 项目简介](#1-项目简介)
   - [2. 核心成果](#2-核心成果)
@@ -16,7 +31,8 @@
   - [7. 产物与校验](#7-产物与校验)
   - [8. 目录结构](#8-目录结构)
   - [9. 致谢 / Acknowledgements](#9-致谢--acknowledgements)
-  - [10. 许可证](#10-许可证)
+  - [10. ⚠️ 免责声明（必读）](#10-免责声明)
+  - [11. 许可证](#11-许可证)
 
 ---
 
@@ -306,10 +322,51 @@ rstat 防护是**拦截而非根治**——底层生命周期竞争仍需上游�
 
 ---
 
-<a id="10-许可证"></a>
-## 10. 许可证
+<a id="10-免责声明"></a>
+## 10. ⚠️ 免责声明与风险告知（必读）
 
-本项目以 **GPL-2.0** 发布（与 Linux 内核模块协议一致），详见 [`LICENSE`](LICENSE)。
+> **请务必在下载、编译、安装、加载或参考本仓库任何源码、二进制、脚本、补丁、文档及外部链接之前，完整阅读本免责声明。一旦您获取、使用、传播或依赖本仓库的任意内容，即视为您已充分知悉全部风险、具备相应技术判断能力，并无条件接受本声明的全部条款；如不同意任何一条，请立即停止使用并彻底删除所有相关文件。**
+
+1. **非官方性质与无关联声明**
+   本项目纯粹属于个人及社区性质的技术研究、底层学习与开源兼容性实验项目，**与小米集团（Xiaomi）、玄戒（XRING）、ARM、Google、Android、Linux 内核社区、Canonical / Ubuntu、KernelSU、Droidspaces、Anland、酷安及任何软硬件厂商、社区平台或第三方开发者均无任何官方隶属、合作、授权、赞助、认证或背书关系**。文中提及的所有商标、商号、机型名称与软件名称均归各自合法权利人所有。
+
+2. **极高风险操作与软硬件不可逆损坏警示**
+   本仓库涉及**运行时加载第三方内核模块（`.ko` / LKM）、内核函数 inline hook / kprobe / syscall 劫持、kCFI / BTI / SCS 底层适配、KernelSU 权限管理、锁 BL 临时 Root 提权环境配合及 Linux 容器运行时底层调整**。此类操作直接作用于操作系统内核态与特权边界，可能引发包括但不限于以下不可逆后果：
+   - **设备变砖与无法启动**：包括软砖、无限重启（Bootloop）、触发 AVB / dm-verity 校验失败、无法进入系统甚至无法进入 Fastboot / Recovery 的硬砖（黑砖）；
+   - **内核崩溃与系统异常**：Kernel Panic、Oops、kCFI / BTI 异常陷阱、整机冷复位、死机、花屏、黑屏、外设/基带/传感器/Wi-Fi/蓝牙/GPU 失灵；
+   - **数据永久丢失**：分区表或文件系统损坏、Android 文件级加密（FBE）密钥失效、容器镜像损坏或系统被迫双清恢复出厂设置，导致个人数据不可恢复；
+   - **硬件损耗风险**：异常高负载、调度/温控异常、持续发热或功耗失控导致的电池衰减、屏幕烧屏或硬件寿命缩短甚至物理损坏。
+
+3. **“防砖（Antibrick）”机制的局限性声明（绝不承诺不变砖）**
+   本仓库中出现的“防砖”“antibrick”“8 道预检闸门（`ds-preflight`）”“熔断哨兵（`ds-guard`）”“零 `reboot` 铁律”等表述，仅代表开发者在工程实现层面所做的**尽力而为（best-effort）风险缓解与防御性设计**，**绝不构成也不等价于“零风险”“绝对安全”或“保证不会变砖/崩溃”的任何明示或默示保证**。由于设备固件微小差异、未覆盖的内核分支、内存损坏、电量耗尽、其他 KernelSU/Magisk 模块或临时 Root 提权工具冲突、以及使用者误操作等原因，任何防砖机制均可能失效或被绕过。
+
+4. **保修失效、系统更新及风控生态影响**
+   获取 Root 权限（含临时 Root / 越狱）、解锁 Bootloader、修改系统或加载第三方内核模块，极有可能导致：**厂商官方保修与售后服务失效、系统 OTA 更新失败或在 OTA 后变砖、TEE / 硬件密钥证明 / Play Integrity / SafetyNet / Widevine L1 降级或失效、以及银行/支付/政务/企业办公（MDM）/反作弊游戏等风控类应用拒绝运行、功能受限或账号被风控封禁**。
+
+5. **第三方提权方案、外部链接与外部组件免责**
+   本仓库在说明文档中引用或指向的第三方社区帖子（包括但不限于酷安临时 Root 提权方案链接、酷安原帖）、第三方 APK（如 Anland 兼容版）、第三方内核/容器镜像/工具链及其他开源仓库，均由各自第三方独立发布与维护。**本项目未对任何第三方提权工具、闭源二进制或外链页面的安全性、稳定性、合法性及持续有效性进行审计或担保**；对于外链内容变更、失效、恶意篡改，或因使用第三方提权/软件工具造成的设备损坏、隐私泄露、资金损失或账号风险，本项目及作者不承担任何责任。
+
+6. **安全隔离弱化与生产设备使用禁令**
+   Root / 临时 Root、SELinux 规则调整、容器特权模式（如 `noseccomp` / `allow_sandboxing`）以及动态内核补丁均会**不同程度削弱 Android 原生安全沙箱与内核防护边界**。**强烈禁止在主力日常设备、唯一通讯设备、存有未备份重要资料、绑定金融/支付资产或涉及工作商业机密的生产设备上使用本项目。** 动手前请务必自行将全部个人数据及关键分区镜像离线备份至外部存储，并确认自身具备独立救砖与系统恢复能力。
+
+7. **合法合规使用与禁止不当用途**
+   本项目仅限用于**合法的个人技术学习、学术研究、开源系统适配与个人合法拥有的设备测试**。**严禁**将本仓库代码、模块或文档用于任何违反使用者所在国家/地区法律法规的活动，严禁用于未授权访问、恶意提权、攻击他人设备、规避数字版权管理（DRM）、绕过反作弊机制、破解软件许可校验或规避任何付费机制。使用者须独自对自身行为的合法性及合规性负责。
+
+8. **按“现状”提供与全面无担保条款（AS IS / NO WARRANTY）**
+   在适用法律允许的最大范围内，本仓库提供的全部源代码、补丁、脚本、构建产物、Release 文件、文档、校验值以及作者在 Issues / 讨论区中的任何回复或建议，均严格按**“现状”（AS IS）**及**“现有可用状态”（AS AVAILABLE）**提供，**不附带任何形式的明示、默示或法定担保**，包括但不限于对适销性、特定用途适用性、准确性、完整性、安全性、稳定性、兼容性、无错误/无缺陷、持续可用性及不侵犯第三方权利的担保。作者及贡献者没有义务提供任何技术支持、适配更新、故障排查或救砖协助。
+
+9. **责任完全豁免与全部风险自担**
+   在适用法律允许的最大范围内，无论基于合同、侵权（包括过失）、严格责任、产品责任或其他任何法律理论，即便作者及贡献者事先已被告知可能发生此类损害，**作者及所有贡献者均不对因下载、编译、安装、运行、修改、误用、无法使用或依赖本仓库任何内容（及所引用的第三方链接/工具）而直接或间接导致的任何损失承担任何法律或经济赔偿责任**，包括但不限于：设备维修或更换费用、数据丢失或恢复费用、业务或使用中断、利润损失、商誉受损、账号封禁、人身或财产损害以及任何第三方索赔。**使用者的全部操作风险与法律后果完全由使用者本人独立承担。**
+
+10. **知识产权、开源许可与侵权下架通道**
+    本仓库自有代码与补丁遵循对应开源许可证，所涉第三方组件与参考资料均遵循其各自上游协议。若任何个人、企业或权利人认为本仓库中的内容、引用链接或衍生描述侵犯其合法权益（包括著作权、商标权或其他合法权利），请通过本仓库 GitHub Issues 提交明确说明与权属证明，我们在核实后将第一时间配合移除或调整。
+
+---
+
+<a id="11-许可证"></a>
+## 11. 许可证
+
+本项目以 **GPL-2.0** 发布（与 Linux 内核模块协议一致），详见 [`LICENSE`](LICENSE)（其第 11、12 条的「NO WARRANTY / LIMITATION OF LIABILITY」条款同样完全适用）。
 
 ---
 
@@ -322,6 +379,21 @@ rstat 防护是**拦截而非根治**——底层生命周期竞争仍需上游�
 
 **Authors: PECABOO & @ayyy7128**
 
+> [!IMPORTANT]
+> **⚠️ Temporary-Root / Privilege-Escalation Compatibility Notice (Read First)**
+>
+> If you are running a **locked-Bootloader / temporary-root** setup (especially on Xiaomi Pad 7 Ultra `jinghu`) and encounter symptoms where starting a container logs `exit code: 0` yet the UI button immediately bounces back to "Start", breaks after a reboot despite working right after reinstall, or requires `noseccomp` only to result in a black desktop screen or broken applications — the cause is typically the **temporary-root privilege-escalation method itself** (e.g., inherited process/seccomp context or incomplete post-reboot module/sepolicy replay) rather than this repository's kernel modules or container image.
+>
+> Switching to the temporary-root method described in the following community post has been verified to work:
+> 👉 **[Coolapk Temporary-Root Method Reference](https://www.coolapk.com/feed/75269099?s=NTllNjM4MWIzYjRkYWRnNmIxYWQ2NTh6a1670)**
+>
+> *Note: This link points to a third-party community post unaffiliated with this project. All privilege-escalation/rooting tools carry system and security risks — evaluate independently and read the full Disclaimer below before proceeding.*
+
+> [!CAUTION]
+> **⚠️ Critical Risk Warning & Disclaimer (Read Before Proceeding)**
+>
+> This is an **unofficial community research and experimental project** involving **runtime Linux Kernel Module (LKM) injection, inline kernel hooks / kprobes / kCFI stub patching, temporary-root / KernelSU privileges, and low-level container runtime modifications**. **Built-in "antibrick" preflight gates and fuse sentinels are best-effort mitigations only and NEVER guarantee zero risk or immunity from bricking.** Downloading, building, installing, loading, or following anything in this repository or its external links may cause **permanent hardware bricking, bootloops, kernel panics, irreversible data loss, voided warranty, broken OTA updates, broken banking/payment/DRM/anti-cheat apps, and weakened device security**. **You assume 100% of all risks; NEVER use this on a primary/daily-driver device or any device with unbacked-up data.** Using this repository constitutes unconditional acceptance of **[Section 10: Comprehensive Disclaimer](#10-disclaimer)**.
+
 - **Table of Contents (English)**
   - [1. About](#1-about)
   - [2. Key Results](#2-key-results)
@@ -332,7 +404,8 @@ rstat 防护是**拦截而非根治**——底层生命周期竞争仍需上游�
   - [7. Artifacts & Verification](#7-artifacts--verification)
   - [8. Repository Layout](#8-repository-layout)
   - [9. Acknowledgements](#9-acknowledgements)
-  - [10. License](#10-license)
+  - [10. ⚠️ Comprehensive Disclaimer (Must Read)](#10-disclaimer)
+  - [11. License](#11-license)
 
 ---
 
@@ -656,7 +729,48 @@ and antibrick experience.
 
 ---
 
-<a id="10-license"></a>
-## 10. License
+<a id="10-disclaimer"></a>
+## 10. ⚠️ Comprehensive Disclaimer & Risk Disclosure (Must Read)
 
-Released under **GPL-2.0** (consistent with the Linux kernel module licensing), see [`LICENSE`](LICENSE).
+> **Please read this entire Disclaimer carefully before downloading, compiling, installing, loading, or referencing any source code, binary, script, patch, documentation, or external link in this repository. By accessing, using, redistributing, or relying on any material herein, you confirm that you fully understand all associated risks, possess the technical competence to evaluate them, and unconditionally agree to every term below. If you disagree with any part of this Disclaimer, stop immediately and delete all related files.**
+
+1. **Unofficial Status & Non-Affiliation**
+   This repository is an independent, unofficial community research and experimental project. It has **no official affiliation, partnership, authorization, sponsorship, certification, or endorsement from Xiaomi, XRING, ARM, Google, Android, the Linux Kernel community, Canonical / Ubuntu, KernelSU, Droidspaces, Anland, Coolapk, or any hardware/software vendor, platform, or third-party author**. All trademarks, product names, and brand identifiers belong to their respective owners.
+
+2. **Extreme Low-Level Risks & Irreversible Damage**
+   This project involves **runtime loading of third-party Linux kernel modules (`.ko` / LKM), inline kernel function hooking, kprobes, syscall interception, kCFI / BTI / SCS low-level adaptation, KernelSU / temporary-root privilege escalation environments, and container runtime modifications**. Operating directly inside kernel space and privilege boundaries can result in severe and irreversible outcomes, including but not limited to:
+   - **Permanent bricking / boot failure**: soft bricks, bootloops, AVB / dm-verity verification failures, or hard bricks where even Fastboot / Recovery may become inaccessible;
+   - **Kernel crashes & system instability**: Kernel Panics, Oopses, kCFI / BTI traps, sudden cold resets, freezes, black screens, and broken peripherals (modem, sensors, Wi-Fi, Bluetooth, display, GPU);
+   - **Permanent data loss**: corrupted partitions or filesystems, invalidated Android File-Based Encryption (FBE) keys, corrupted container images, or forced factory resets causing unrecoverable data loss;
+   - **Hardware degradation**: abnormal thermal load, runaway power draw, accelerated battery wear, display burn-in, or permanent hardware damage.
+
+3. **Absolute Limits of "Antibrick" Safeguards (No Guarantee Against Bricking)**
+   Terms such as "antibrick", "8 preflight gates (`ds-preflight`)", "fuse sentinel (`ds-guard`)", and "zero-`reboot` iron rule" describe **best-effort defensive engineering mitigations only**. They **do NOT constitute and must NEVER be interpreted as a guarantee of zero risk, total safety, or immunity from bricking or crashes**. Subtle firmware variations, uncovered kernel builds, memory corruption, battery depletion mid-operation, conflicts with other KernelSU/Magisk modules or temporary-root tools, or operator error can bypass any safeguard.
+
+4. **Warranty, OTA, DRM & Banking/Anti-Cheat Impact**
+   Rooting (including temporary root), unlocking the Bootloader, modifying system state, or loading third-party kernel modules may **void manufacturer warranty and after-sales service, break OTA system updates (or cause bricks upon OTA), degrade or break TEE / hardware key attestation / Play Integrity / SafetyNet / Widevine L1, and cause banking, payment, government, enterprise MDM, or anti-cheat gaming applications to refuse to run or penalize/ban accounts**.
+
+5. **Third-Party Privilege-Escalation Methods, External Links & Components**
+   Any external community posts (including the Coolapk temporary-root reference post and original community threads), third-party APKs (such as Anland compatibility builds), third-party binaries, container images, toolchains, or external repositories linked or mentioned herein are independently created and maintained by their respective third parties. **This project does not audit, control, or endorse the security, legality, integrity, or continued availability of any third-party tool or external link**, and disclaims all responsibility for content changes, link breakage, tampering, device damage, privacy leaks, financial loss, or account penalties resulting from their use.
+
+6. **Weakened Security Boundaries & Production Device Prohibition**
+   Root / temporary-root access, SELinux policy adjustments, container privilege flags (such as `noseccomp` or `allow_sandboxing`), and dynamic kernel hooks **significantly reduce Android's native security sandbox and isolation guarantees**. **Do NOT use this project on a primary/daily-driver device, your sole communication device, or any device storing unbacked-up personal data, financial/payment credentials, or confidential work information.** Always maintain complete offline backups of personal data and critical partitions, and ensure you have the capability to independently recover/unbrick your device before proceeding.
+
+7. **Lawful Use & Prohibition of Circumvention**
+   This project is intended solely for **lawful personal learning, academic research, open-source compatibility testing, and experimentation on hardware you legally own**. You **must NOT** use any code, module, or documentation herein for unlawful activities, unauthorized access or privilege escalation, attacking third-party devices, circumventing Digital Rights Management (DRM), bypassing anti-cheat protections, or defeating software licensing/payment mechanisms. You are solely responsible for complying with all applicable local laws and vendor terms of service.
+
+8. **Provided "AS IS" — Complete Disclaimer of Warranties**
+   TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, ALL SOURCE CODE, PATCHES, SCRIPTS, PREBUILT ARTIFACTS, RELEASES, DOCUMENTATION, CHECKSUMS, AND ANY COMMENTS OR SUGGESTIONS IN ISSUES/DISCUSSIONS ARE PROVIDED STRICTLY **"AS IS"** AND **"AS AVAILABLE"**, **WITHOUT WARRANTY OF ANY KIND, EXPRESS, IMPLIED, OR STATUTORY**, INCLUDING BUT NOT LIMITED TO IMPLIED WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, ACCURACY, COMPLETENESS, SECURITY, STABILITY, COMPATIBILITY, FREEDOM FROM DEFECTS, CONTINUOUS AVAILABILITY, OR NON-INFRINGEMENT. THE AUTHORS AND CONTRIBUTORS HAVE NO OBLIGATION TO PROVIDE TECHNICAL SUPPORT, UPDATES, BUG FIXES, OR UNBRICKING ASSISTANCE.
+
+9. **Complete Limitation of Liability & Assumption of Risk**
+   TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, IN NO EVENT SHALL THE AUTHORS OR ANY CONTRIBUTORS BE LIABLE UNDER ANY LEGAL THEORY (WHETHER IN CONTRACT, TORT INCLUDING NEGLIGENCE, STRICT LIABILITY, PRODUCT LIABILITY, OR OTHERWISE), EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGES, FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, PUNITIVE, OR CONSEQUENTIAL DAMAGES OR LOSSES ARISING OUT OF OR IN CONNECTION WITH THE DOWNLOAD, COMPILATION, INSTALLATION, EXECUTION, MODIFICATION, MISUSE, INABILITY TO USE, OR RELIANCE ON THIS REPOSITORY OR ANY REFERENCED THIRD-PARTY LINKS/TOOLS — INCLUDING BUT NOT LIMITED TO DEVICE REPAIR OR REPLACEMENT COSTS, DATA LOSS OR RECOVERY COSTS, DOWNTIME, LOST PROFITS, REPUTATIONAL HARM, ACCOUNT BANS, PERSONAL OR PROPERTY DAMAGE, OR THIRD-PARTY CLAIMS. **YOU ASSUME ALL RISKS AND FULL LEGAL AND FINANCIAL RESPONSIBILITY FOR YOUR OWN ACTIONS.**
+
+10. **Intellectual Property, Licensing & Takedown Requests**
+    Original code and patches in this repository are licensed under their stated open-source license, and all third-party components or references remain governed by their respective upstream licenses. If any rights holder believes that any material or external reference in this repository infringes their legitimate rights, please contact us via GitHub Issues with clear identification and supporting details, and we will promptly investigate and remove or adjust the relevant content.
+
+---
+
+<a id="11-license"></a>
+## 11. License
+
+Released under **GPL-2.0** (consistent with the Linux kernel module licensing), see [`LICENSE`](LICENSE) (whose "NO WARRANTY" and "LIMITATION OF LIABILITY" clauses apply in full alongside Section 10 above).
