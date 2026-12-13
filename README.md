@@ -158,6 +158,20 @@
 - **横屏 `3200×2136` Panfrost 64B 对齐**：
   3200 × 4 B = 12800 字节，`12800 mod 64 == 0`，横屏 stride 天然满足 Panfrost/kbase 64 字节对齐；
   竖屏（8544 mod 64 = 32）不满足，会报 `MESA: error: WSI pitch not properly aligned`——桌面场景请固定横屏。
+- **T7-3 稳定档覆盖升级修复（`exit 16` → 安装期不再被 Gate 7 误杀）**：
+  `ds-preflight` 的 Gate 7（单后端互斥）在 `/proc/modules` 看到 `droid_lkm` 即 `FAIL / DS_E_BACKEND (16)`，
+  而"旧版 `droid_lkm` 仍在运行 → 覆盖刷入新版稳定档"正是升级起点；原 `stable/customize.sh` 安装期未跳过该闸门，
+  安装被直接 `abort`，用户只能先重启再刷。现安装期预检补 `--no-backend-check`
+  （安装期本身从不 `insmod`，见 `customize.sh` 全文件无该命令），其余闸门（release / BTF / SELinux /
+  panic_on_warn / panic_on_oops / payload 摘要与空间）全部保留；**`service.sh` 一行未改**——
+  开机加载前的单后端互斥闸门 100% 保留，使两档行为一致于 `userns/customize.sh` 既有策略。
+  另加"旧行为必须失败"的负向回归用例，把被修的 bug 钉死；
+- **T24 静态只读 WebUI（`userns/webroot/index.html`）**：
+  单文件内联 CSS/JS（KernelSU 检测到 `webroot/index.html` 即提供入口），打开时经 `ksu.exec` 桥做**一次**只读查询，
+  仅在用户点"刷新"时再查一次。展示 5 个 `.ko` 驻留状态、熔断哨兵 `armed_seq`/`ok_seq` 判定、
+  `status.txt`/`disable`/`breaker.log` 与 `preflight.log` 末 40 行着色摘要。
+  边界静态可验证：零外部 CDN、零 `setInterval`/`setTimeout` 轮询、零写操作、
+  零 `reboot`/`pkill`/`killall`，且回读内容一律用 `textContent` 渲染（不拼 `innerHTML`，不可注入）。
 
 ---
 
@@ -237,17 +251,25 @@ rstat 防护是**拦截而非根治**——底层生命周期竞争仍需上游�
 
 | 资产 | SHA-256 |
 |---|---|
-| `xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip` | `2ad3d5bd6c9fc31f3ff146f7e52901d7ee383888aac9c64f53128d52211f03a3` |
-| `xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip.sha256` | `ba08bdeaec060851d3b8333ba752de8c4308654133e80ca624ef19fb7d4a7fcf`（`sha256sum -c` 可直接校验上一行） |
-| `xring-o1-droidspaces-stable-nouserns-v1.2.6-antibrick.zip` | `67ac2140c323147e303b5e1dc0957e4d7b608f8997d9c1214a0f8c6d561cb37d` |
-| `xring-o1-droidspaces-stable-nouserns-v1.2.6-antibrick.zip.sha256` | `14c33f87da4222711be615876cb61eab936e8d6ca3aefaee8b4af231f71da7ca`（`sha256sum -c` 可直接校验上一行） |
+| `xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip` | `780fa8056a2d4948edd7fc7073fde95c77cd77fcca29c4cfd5198009863b9e65` |
+| `xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip.sha256` | `45fc8c2f4dcaee44574aa5579f5cbb8c01e53307d629e98555ad16f02d41fa8d`（`sha256sum -c` 可直接校验上一行） |
+| `xring-o1-droidspaces-stable-nouserns-v1.2.6-antibrick.zip` | `40a813ad3b1b06a4445c73eb57f7e8044de89501d4d14e0fde7e7a0c99c1f652` |
+| `xring-o1-droidspaces-stable-nouserns-v1.2.6-antibrick.zip.sha256` | `35f91f2d63f78f056912c2157f4f6444f535d76ea64ac8c0e90fc62c9386585a`（`sha256sum -c` 可直接校验上一行） |
 | `xring-o1-droidspaces-stable-v1.2.0-antibrick.zip`（历史基线保留） | `3d5abc2a5d339bb307ce5e2fc438d4c35287e14f40989d509e45c5a988ba3e44` |
-| `xring-o1-droidspaces-userns-v1.2.6-release-bundle.zip` | `2f0733f4b180959b2c36d7cca9098c0b4ec788726ac70d29edd126ffcd88de42` |
+| `xring-o1-droidspaces-userns-v1.2.6-release-bundle.zip` | `c6975820cb9ecb5e76a4745d67f7e44925e6512fe8ac09bf4d42bdc3f3c4a33c` |
 
 > 注：核心载荷 `droidspaces-ns-o1-fuse-pidref-v35-current.ko` SHA-256 为 `4035fd1cb95e974abaffeedc9a6b66c06d53c03a2596a22a918e6c4fe16ad103`。Release 页**不提供**单独的 `SHA256SUMS` 资产，各资产哈希以本表与 Release 正文为准。
 
-正式载荷以 `-ffile-prefix-map` 重映射编译（DWARF/`__FILE__` 构建机路径全部替换为 `/ds-v35-build`），
+增强档正式载荷以 `-ffile-prefix-map` 重映射编译（DWARF/`__FILE__` 构建机路径全部替换为 `/ds-v35-build`），
 正式包字节可复现（固定 ZIP 时间戳构建，二次构建逐字节一致）。
+
+> **稳定档载荷构建路径披露（诚实声明）**：稳定档 4 件套中的 `droid_lkm.ko`
+> （SHA-256 `8e5a30b122975e8eb751253cafd0b06bb31fc7a932bb305b5f4461b61164ea6e`，与 `stable-v1.2.0` **逐字节相同**）
+> 由共同作者 @ayyy7128 侧编译，其 `.rodata` 内保留了 3 条 `__bug_table` 引用的 `BUG/WARN` 源文件名
+> 形如 `<home>/ayyy/work_k618/src/include/linux/{ucopysize,file_ref,rwsem}.h`。该路径属**已在致谢中公开**的
+> 共同作者构建目录（非本机用户目录、非密钥、非交接目录），故作为**已知例外**保留、不改动载荷字节
+> （改动会连带变更载荷 SHA-256 与 6 处校验 pin，且无法在禁 adb 前提下重做真机验证）；
+> 仓库自身的 `privacy-scan` 断言与 `package-antibrick.py` 的隐私闸门（针对本机用户目录与交接目录名）均 **0 命中**。
 
 ### 7.1 载荷源码来源 / 基线 / 构建口径
 
@@ -282,8 +304,9 @@ rstat 防护是**拦截而非根治**——底层生命周期竞争仍需上游�
 │   ├── ds-preflight/             # 8 道预检闸门 C 源码 / Makefile / 测试（test-preflight.sh: 80 passed / 0 failed）
 │   ├── modules/stable/           # 稳定档 stable-nouserns-v1.2.6 模块脚本 + bin/（ds-guard、ds-fix-container-systemd；无 action.sh，开机自动加载）
 │   ├── modules/userns/           # 增强档 v1.2.6 模块脚本 + bin/（ds-userns-on、ds-guard、ds-fix-container-systemd）
+│   │   └── webroot/index.html    # KernelSU 静态只读 WebUI（单文件内联 CSS/JS，零外链 / 零常驻 / 零 reboot）
 │   ├── package-antibrick.py      # 打包器（隐私断言 + 零 reboot 断言 + 双档脚本一致断言 + 字节可复现）
-│   ├── test-antibrick.sh         # 单测套件（v1.2.6 + stable-nouserns-v1.2.6 实测口径）：① fresh clone 离线自包含 196 passed / 12 skipped / 0 failed；② 外部 LKM 源码树在场、无 dist/ 产物 216 passed / 9 skipped / 0 failed；③ 全量模式（dist/ 产物 + 预编译 .ko + 外部源码树齐全）250 passed / 0 skipped / 0 failed。SKIP＝该环境项不在场，不计 FAIL、不影响退出码
+│   ├── test-antibrick.sh         # 单测套件（v1.2.6 + stable-nouserns-v1.2.6 实测口径）：① fresh clone 离线自包含 227 passed / 12 skipped / 0 failed；② 外部 LKM 源码树在场、无 dist/ 产物 247 passed / 9 skipped / 0 failed；③ 全量模式（dist/ 产物 + 预编译 .ko + 外部源码树齐全）284 passed / 0 skipped / 0 failed。SKIP＝该环境项不在场，不计 FAIL、不影响退出码
 │   └── tools/                    # audit-kcfi.py、ds-exec-directory-fix.sh
 └── docs/
     ├── README-v1.2.6.md          # v1.2.6 升级说明与真机验证记录
@@ -549,6 +572,24 @@ Four layers, working together:
   3200 × 4 B = 12800 bytes, `12800 mod 64 == 0` — the landscape stride natively satisfies the
   Panfrost/kbase 64-byte alignment requirement; portrait (8544 mod 64 = 32) does not and reports
   `MESA: error: WSI pitch not properly aligned` — keep landscape for desktop use.
+- **T7-3 stable over-the-top upgrade fix (`exit 16` → no longer mis-killed by Gate 7 at install time)**:
+  `ds-preflight` Gate 7 (single-backend mutual exclusion) returns `FAIL / DS_E_BACKEND (16)` as soon as
+  `/proc/modules` shows `droid_lkm` — yet "old `droid_lkm` still resident → flash the newer stable tier over it"
+  *is* the upgrade entry point, and `stable/customize.sh` did not skip that gate at install time, so the
+  installer was `abort`ed outright and the user had to reboot first. The install-time preflight now passes
+  `--no-backend-check` (the installer never `insmod`s anything — the whole `customize.sh` contains no such
+  command), while every other gate (release / BTF / SELinux / panic_on_warn / panic_on_oops / payload digest
+  and space) is retained; **`service.sh` is unchanged by a single line**, so the boot-time single-backend gate
+  is preserved 100% and both tiers now behave the same way, matching the pre-existing `userns/customize.sh`
+  policy. A "the old behaviour must fail" negative regression case pins the bug down;
+- **T24 static read-only WebUI (`userns/webroot/index.html`)**:
+  a single file with inline CSS/JS (KernelSU exposes an entry as soon as `webroot/index.html` exists).
+  Opening it performs **one** read-only query over the `ksu.exec` bridge and queries again only when the
+  user presses Refresh. It shows the residency of the 5 `.ko`s, the `armed_seq`/`ok_seq` trip-sentinel verdict,
+  `status.txt`/`disable`/`breaker.log`, and the last 40 lines of `preflight.log` with `OK/SKIP/WARN/FAIL/BLOCKED`
+  colouring. Its boundaries are statically verifiable: no external CDN, no `setInterval`/`setTimeout` polling,
+  zero writes, zero `reboot`/`pkill`/`killall`, and all device-read content is rendered via `textContent`
+  (never assembled into `innerHTML`, so it cannot be injected).
 
 ---
 
@@ -638,18 +679,30 @@ Prebuilt `.zip` / `.ko` artifacts **never enter git**; they are published on the
 
 | Asset | SHA-256 |
 |---|---|
-| `xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip` | `2ad3d5bd6c9fc31f3ff146f7e52901d7ee383888aac9c64f53128d52211f03a3` |
-| `xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip.sha256` | `ba08bdeaec060851d3b8333ba752de8c4308654133e80ca624ef19fb7d4a7fcf` (run `sha256sum -c` against the row above) |
-| `xring-o1-droidspaces-stable-nouserns-v1.2.6-antibrick.zip` | `67ac2140c323147e303b5e1dc0957e4d7b608f8997d9c1214a0f8c6d561cb37d` |
-| `xring-o1-droidspaces-stable-nouserns-v1.2.6-antibrick.zip.sha256` | `14c33f87da4222711be615876cb61eab936e8d6ca3aefaee8b4af231f71da7ca` (run `sha256sum -c` against the row above) |
+| `xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip` | `780fa8056a2d4948edd7fc7073fde95c77cd77fcca29c4cfd5198009863b9e65` |
+| `xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip.sha256` | `45fc8c2f4dcaee44574aa5579f5cbb8c01e53307d629e98555ad16f02d41fa8d` (run `sha256sum -c` against the row above) |
+| `xring-o1-droidspaces-stable-nouserns-v1.2.6-antibrick.zip` | `40a813ad3b1b06a4445c73eb57f7e8044de89501d4d14e0fde7e7a0c99c1f652` |
+| `xring-o1-droidspaces-stable-nouserns-v1.2.6-antibrick.zip.sha256` | `35f91f2d63f78f056912c2157f4f6444f535d76ea64ac8c0e90fc62c9386585a` (run `sha256sum -c` against the row above) |
 | `xring-o1-droidspaces-stable-v1.2.0-antibrick.zip` (legacy baseline kept) | `3d5abc2a5d339bb307ce5e2fc438d4c35287e14f40989d509e45c5a988ba3e44` |
-| `xring-o1-droidspaces-userns-v1.2.6-release-bundle.zip` | `2f0733f4b180959b2c36d7cca9098c0b4ec788726ac70d29edd126ffcd88de42` |
+| `xring-o1-droidspaces-userns-v1.2.6-release-bundle.zip` | `c6975820cb9ecb5e76a4745d67f7e44925e6512fe8ac09bf4d42bdc3f3c4a33c` |
 
 > Note: core payload `droidspaces-ns-o1-fuse-pidref-v35-current.ko` SHA-256 is `4035fd1cb95e974abaffeedc9a6b66c06d53c03a2596a22a918e6c4fe16ad103`. The Release page does **not** publish a separate `SHA256SUMS` asset — the per-asset digests above (matching the Release body) are authoritative.
 
-The formal payloads are compiled with `-ffile-prefix-map` (all build-machine paths in
+The enhanced-tier formal payloads are compiled with `-ffile-prefix-map` (all build-machine paths in
 DWARF/`__FILE__` remapped to `/ds-v35-build`), and the formal packages are byte-reproducible
 (fixed ZIP timestamps; a second build is byte-identical).
+
+> **Stable-tier payload build-path disclosure (honest statement)**: `droid_lkm.ko` — one of the stable
+> tier's four payloads (SHA-256 `8e5a30b122975e8eb751253cafd0b06bb31fc7a932bb305b5f4461b61164ea6e`,
+> **byte-identical** to the one in `stable-v1.2.0`) — was compiled on co-author @ayyy7128's side, and its
+> `.rodata` retains three `BUG/WARN` source filenames referenced by `__bug_table`:
+> `<home>/ayyy/work_k618/src/include/linux/{ucopysize,file_ref,rwsem}.h`. That path belongs to a co-author
+> build directory **already disclosed in the acknowledgements** (it is not a local user directory, not a
+> credential, not the hand-off directory), so it is retained as a **known exception** and the payload bytes
+> are left untouched (changing them would alter the payload SHA-256 plus 6 verification pins, and no
+> on-device re-validation is possible under the no-adb rule). The repository's own `privacy-scan` assertion
+> and the `package-antibrick.py` privacy gate (which target the local user directory and the hand-off
+> directory name) both report **0 hits**.
 
 ### 7.1 Payload source, baseline and build recipe
 
@@ -688,8 +741,9 @@ DWARF/`__FILE__` remapped to `/ds-v35-build`), and the formal packages are byte-
 │   ├── ds-preflight/             # 8-gate preflight C sources / Makefile / tests (test-preflight.sh: 80 passed / 0 failed)
 │   ├── modules/stable/           # stable-tier stable-nouserns-v1.2.6 module scripts + bin/ (ds-guard, ds-fix-container-systemd; no action.sh, auto-loads at boot)
 │   ├── modules/userns/           # enhanced-tier v1.2.6 module scripts + bin/ (ds-userns-on, ds-guard, ds-fix-container-systemd)
+│   │   └── webroot/index.html    # KernelSU static read-only WebUI (single file, inline CSS/JS, no CDN / no daemon / no reboot)
 │   ├── package-antibrick.py      # packager (privacy + zero-reboot + cross-tier script parity assertions + byte reproducibility)
-│   ├── test-antibrick.sh         # unit-test suite (v1.2.6 + stable-nouserns-v1.2.6 counts): (1) fresh offline clone = 196 passed / 12 skipped / 0 failed; (2) external LKM source tree present, no dist/ artifacts = 216 passed / 9 skipped / 0 failed; (3) full mode (dist/ artifacts + prebuilt .ko + external tree) = 250 passed / 0 skipped / 0 failed. SKIP = absent environment item; never a FAIL and never changes exit code
+│   ├── test-antibrick.sh         # unit-test suite (v1.2.6 + stable-nouserns-v1.2.6 counts): (1) fresh offline clone = 227 passed / 12 skipped / 0 failed; (2) external LKM source tree present, no dist/ artifacts = 247 passed / 9 skipped / 0 failed; (3) full mode (dist/ artifacts + prebuilt .ko + external tree) = 284 passed / 0 skipped / 0 failed. SKIP = absent environment item; never a FAIL and never changes exit code
 │   └── tools/                    # audit-kcfi.py, ds-exec-directory-fix.sh
 └── docs/
     ├── README-v1.2.6.md          # v1.2.6 release notes & on-device verification

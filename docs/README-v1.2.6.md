@@ -43,6 +43,21 @@ setup_exec_directory()
 从原厂内核安全收到 `-EPERM` / `-EINVAL` 并自动优雅回退为普通目录创建，**所有官方上游 rootfs
 （Ubuntu 26.04、Fedora 等）开箱即用，无需再手动跑 `ds-fix-container-systemd`**。
 
+### 1.3 静态只读 WebUI（`webroot/index.html`）
+
+本包内含 KernelSU 静态只读状态面板：`webroot/index.html` 单文件（内联 CSS + 内联 JS，无构建步骤、
+无 npm 依赖），KernelSU 检测到该文件即为模块提供 WebUI 入口。打开时经 `ksu.exec` 桥发起**一次**
+只读查询，之后仅在用户点"刷新"时再查一次，展示：
+
+- 5 个 `.ko` 的驻留状态（`droidspaces_ns` / `ds_xt_addrtype` / `ds_ip6table_nat` / `ds_devtmpfs` / `ds_macvlan`）；
+- 熔断哨兵 `armed_seq` / `ok_seq` 计数与判定（`armed > ok` 判红"上次开机中断，post-fs-data 会熔断"）；
+- `status.txt` 首行、`disable` 存在性、`breaker.log` 首行；
+- `preflight.log` 末 40 行，按 `OK/SKIP/WARN/FAIL/BLOCKED` 着色。
+
+边界（静态可验证）：零外部 CDN、零 `setInterval`/`setTimeout` 轮询、零写操作、
+**零 `reboot` / `pkill` / `killall`**，回读内容一律以 `textContent` 渲染（不拼 `innerHTML`）；
+页面不读写哨兵计数、不碰 `disable`、不调用 `ds-guard`，恢复路径仍以文档中的 `ds-guard reset` 为准。
+
 ---
 
 ## 2. 载荷与校验

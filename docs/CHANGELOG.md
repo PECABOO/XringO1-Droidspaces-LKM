@@ -7,6 +7,27 @@
 
 ---
 
+## stable-nouserns-v1.2.6 补丁集（T7-3 + T24，稳定档覆盖升级修复 / 静态只读 WebUI）
+
+**目标**：修复稳定档"旧版 `droid_lkm` 仍在运行 → 覆盖刷入新版"被 Gate 7 误判为双后端冲突而 `exit 16` 中止的问题；并为增强档新增 KernelSU 静态只读状态面板。**载荷字节与内核 hook 面零变化**（稳定档 4 件套与 `stable-v1.2.0` 逐字节相同，增强档 5 件套摘要不变）。
+
+- **T7-3 稳定档覆盖升级 `exit 16` 修复**（`antibrick/modules/stable/customize.sh`）
+  - 根因：`ds-preflight` Gate 7（单后端互斥）在 `/proc/modules` 看到 `droid_lkm` 即 `FAIL / DS_E_BACKEND (16)`。安装期本身从不加载模块（`customize.sh` 全文件无 `insmod`），互斥判定真正有意义的时机是"即将加载的那一刻"，即开机 `service.sh`；原实现却让安装期也被该闸门拦死，用户只能先重启再刷；
+  - 修复：安装期预检命令行补 `--no-backend-check`，其余闸门（release / BTF / SELinux / `panic_on_warn` / `panic_on_oops` / payload 摘要与空间）全部保留；
+  - **`service.sh` 未做任何改动**：其预检调用仍不带该跳过开关，开机加载前的单后端互斥闸门 100% 保留；两档行为就此一致（`userns/customize.sh` 早已采用"安装期跳过 + 开机判定"策略）。
+- **T7 回归用例**（`test-antibrick.sh` 7b，3 组 16 项断言）
+  - `stable-upgrade-install-preflight`：用最小 KernelSU 安装器宿主真跑 `customize.sh`，`/proc/modules` 预置 `droid_lkm` 时退出 0、捕获真实 argv 断言含 `--no-backend-check`、`preflight.log` 记录 `backend SKIP`、且安装器仍未加载任何模块；
+  - `stable-upgrade-gate7-regression`：同一 mock 状态下去掉该开关，**必须** `exit 16` 并输出 `droid_lkm is resident` / `BLOCKED (exit 16)`（把被修的 bug 钉死；实测删掉开关后 5 项立即 FAIL）；
+  - `stable-boot-gate7-retained`：开机态预置竞争后端，`service.sh` 退出 0、日志 `ds-preflight refused the load (exit 16)`、`status.txt` 出现"已拦截"、无 `insmod`、无 `disable`，并静态断言 `service.sh` 不含 `--no-backend-check`。
+- **T24 KernelSU 静态只读 WebUI**（`antibrick/modules/userns/webroot/index.html`，新增 455 行单文件）
+  - 内联 CSS + 内联 JS，无构建步骤、无 npm 依赖；KernelSU 检测到 `webroot/index.html` 即提供 WebUI 入口；
+  - 打开时经 `ksu.exec` 桥发起**一次**只读查询，之后仅在用户点"刷新"时再查一次：5 个 `.ko` 驻留状态（同时看 `/proc/modules` 与 `/sys/module/<name>`）、熔断哨兵 `armed_seq`/`ok_seq` 判定（`armed > ok` 判红）、`status.txt` 首行 / `disable` 存在性 / `breaker.log` 首行、`preflight.log` 末 40 行按 `OK/SKIP/WARN/FAIL/BLOCKED` 着色；附带内核版本、模块目录、`ksud -V`、`mode`；
+  - 安全边界（全部静态可验证）：零外部 CDN（无 `http(s)://`、`<script src>`、`<link href>`、`@import`）、零后台常驻（无 `setInterval(` / `setTimeout(` / 轮询 / Web Worker）、只读（查询仅 `grep/cat/head/tail/test/uname`）、**绝不含 `reboot` / `svc power` / `setprop ctl` / `pkill` / `killall`**、不改防黑砖核心（不读写哨兵计数、不碰 `disable`、不调 `ds-guard`）、不可注入（回读内容一律 `textContent`，不拼 `innerHTML`）。
+- **打包与用例门禁**：`package-antibrick.py` 新增 `check_webui()`（webroot 只允许 `index.html` 单文件、无 CRLF、必需字段齐全、禁用词 0 命中）与归档内 `webroot/index.html` **0644** 断言；`test-antibrick.sh` 新增 7c（14 项静态断言）并让 `no-restart-commands` 覆盖 webroot；`.gitignore` 补 `**/bin/ds-preflight`、`**/bin/ds-preflight-host`（原规则仅锚定仓库根，打包时 staged 的预编译二进制会漏网）。
+- **门禁结果**：`test-antibrick.sh` **284 passed / 0 skipped / 0 failed**（基线 217/8/0；三档口径：fresh clone 227/12/0、外部源码树在场无 `dist/` 247/9/0、全量 284/0/0）；`test-preflight.sh` **80 passed / 0 failed**（`ds-preflight` 源码未改动）。
+- **产物**：`xring-o1-droidspaces-stable-nouserns-v1.2.6-antibrick.zip`（4,686,625 B，`40a813ad…99c1f652`）、`xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip`（7,380,885 B，`780fa805…863b9e65`），release-bundle 以新增强档 ZIP 重打（`c6975820…f3c4a33c`）；两个归档均二次独立重建 `cmp` 逐字节一致。
+- **已知例外（诚实披露）**：稳定档 `droid_lkm.ko`（`8e5a30b1…64ea6e`）`.rodata` 保留 3 条 `__bug_table` 引用的 `BUG/WARN` 源文件名（形如 `<home>/ayyy/work_k618/src/include/linux/{ucopysize,file_ref,rwsem}.h`），属共同作者 @ayyy7128 已在致谢中公开的构建目录（非本机用户目录 / 非密钥 / 非交接目录），经审查判定为可接受例外、载荷字节不改（改动会连带变更载荷摘要与 6 处校验 pin，且禁 adb 前提下无法重做真机验证）。
+
 ## stable-nouserns-v1.2.6（2026-12-09，稳定档对齐更新 · 纯脚本零内核改动）
 
 **目标**：在不触碰稳定档 4 个 `.ko`（`droid_lkm` 等逐字节不变、仍仅 15 个内核 hook 且开机自动加载）的前提下，让稳定档也能自带一键修复全新 Ubuntu 26.04（systemd 259）`233/RUNTIME_DIRECTORY` 报错的工具，并同步版本号至 `stable-nouserns-v1.2.6`（`versionCode=1260`）。
@@ -14,7 +35,7 @@
 - **内置 `bin/ds-fix-container-systemd`**：从增强档同步逐字节一致的修复脚本（幂等、`--revert` 可逆），打包器与单测均新增跨档 `cmp` 一致性断言防分叉；
 - **补齐 `stable/common.sh` 中的 `ds_droidspaces()`**：支持自动探测运行中容器并执行 `systemd-tmpfiles --create` 与 `systemctl daemon-reload`；
 - **修复 `stable/customize.sh` 权限位与提示文案**：在 `set_perm_recursive` 之后为 `bin/ds-guard` 与 `bin/ds-fix-container-systemd` 补齐 `chmod 0755` + `set_perm 0 0 0755`，修正原提示误写 `ds-guard` 仅增强档提供的问题；
-- **打包与测试门禁**：`package-antibrick.py` 输出 `xring-o1-droidspaces-stable-nouserns-v1.2.6-antibrick.zip`（`4,686,103 B`，字节可复现 SHA-256 `67ac2140…561cb37d`），不再与历史封版 `stable-v1.2.0-antibrick` 产生哈希漂移；`test-antibrick.sh` 全量口径通过 **`250 passed / 0 skipped / 0 failed`**（原地无 `dist/` `216/9/0`，fresh clone `196/12/0`）。
+- **打包与测试门禁**：`package-antibrick.py` 输出 `xring-o1-droidspaces-stable-nouserns-v1.2.6-antibrick.zip`（首版 `4,686,103 B`；含 T7-3 修复后为 `4,686,625 B`，字节可复现 SHA-256 `40a813ad…99c1f652`），不再与历史封版 `stable-v1.2.0-antibrick` 产生哈希漂移；`test-antibrick.sh` 全量口径通过 **`250 passed / 0 skipped / 0 failed`**（首版口径；T7-3 + T24 加入后升至 `284/0/0`，见上方补丁集条目）。
 
 ## v1.2.6-antibrick（2026-12-09，内核层根治 systemd 259 `233/RUNTIME_DIRECTORY`）
 
@@ -124,9 +145,9 @@
 
 | 版本 | 资产 |
 |---|---|
-| [`stable-nouserns-v1.2.6`](https://github.com/PECABOO/XringO1-Droidspaces-LKM/releases/tag/v1.2.6-antibrick) | `xring-o1-droidspaces-stable-nouserns-v1.2.6-antibrick.zip`（`67ac2140…561cb37d`）+ `.sha256`（`14c33f87…71da7ca`，纯脚本升级零内核改动） |
-| [`v1.2.6-antibrick`](https://github.com/PECABOO/XringO1-Droidspaces-LKM/releases/tag/v1.2.6-antibrick) | `xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip`（`2ad3d5bd…1f03a3`）+ `.sha256`（`ba08bdea…d4a7fcf`） |
-| [`v1.2.6-antibrick`](https://github.com/PECABOO/XringO1-Droidspaces-LKM/releases/tag/v1.2.6-antibrick) | `xring-o1-droidspaces-userns-v1.2.6-release-bundle.zip`（`2f0733f4…d88de42`，可直接转发的完整包） |
+| [`stable-nouserns-v1.2.6`](https://github.com/PECABOO/XringO1-Droidspaces-LKM/releases/tag/v1.2.6-antibrick) | `xring-o1-droidspaces-stable-nouserns-v1.2.6-antibrick.zip`（`40a813ad…99c1f652`）+ `.sha256`（`35f91f2d…9386585a`，纯脚本升级零内核改动） |
+| [`v1.2.6-antibrick`](https://github.com/PECABOO/XringO1-Droidspaces-LKM/releases/tag/v1.2.6-antibrick) | `xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip`（`780fa805…863b9e65`）+ `.sha256`（`45fc8c2f…2d41fa8d`） |
+| [`v1.2.6-antibrick`](https://github.com/PECABOO/XringO1-Droidspaces-LKM/releases/tag/v1.2.6-antibrick) | `xring-o1-droidspaces-userns-v1.2.6-release-bundle.zip`（`c6975820…f3c4a33c`，可直接转发的完整包） |
 | `v1.2.5-antibrick` | `xring-o1-droidspaces-userns-v35-v1.2.5-antibrick.zip`（`7d95ab50…b356e`）+ `.sha256` |
 | `v1.2.5-antibrick` | `xring-o1-droidspaces-userns-v1.2.5-release-bundle.zip`（可直接转发的完整包） |
 | `stable-v1.2.0-antibrick` | `xring-o1-droidspaces-stable-v1.2.0-antibrick.zip`（`3d5abc2a…ba3e44`） |
