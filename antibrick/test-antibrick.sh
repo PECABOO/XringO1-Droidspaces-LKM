@@ -543,7 +543,8 @@ expect_eq "$?" 1
 # ---------------------------------------------------------------------------
 CASE=no-restart-commands
 for f in "$ROOT"/modules/*/*.sh "$ROOT"/modules/*/bin/ds-guard \
-    "$ROOT"/modules/*/bin/ds-userns-on "$ROOT"/modules/*/bin/ds-fix-container-systemd; do
+    "$ROOT"/modules/*/bin/ds-userns-on "$ROOT"/modules/*/bin/ds-fix-container-systemd \
+    "$ROOT"/modules/*/webroot/*.html; do
     if grep -Eq '(^|[;&|[:space:]])(reboot|svc power reboot|setprop ctl\.restart)([[:space:]]|$)' "$f"; then
         bad "restart command in $f"
     else
@@ -611,6 +612,144 @@ check "stable customize.sh sets 0755 on ds-fix-container-systemd" \
     grep -q 'set_perm "\$MODPATH/bin/ds-fix-container-systemd" 0 0 0755' \
         "$ROOT/modules/stable/customize.sh"
 
+# ---------------------------------------------------------------------------
+# 7b. stable over-the-top upgrade (T7 todo 3)
+#
+# Flashing stable-nouserns-v1.2.6 over a still-running older droid_lkm used to
+# abort the installer: the install-time preflight ran gate 7, saw droid_lkm in
+# /proc/modules and failed closed with DS_E_BACKEND (exit 16).  The installer
+# now skips gate 7 at install time only.  The boot-time gate in service.sh is
+# deliberately untouched and is re-asserted below, end to end.
+# ---------------------------------------------------------------------------
+CASE=stable-upgrade-install-preflight
+new_mock
+stage_module stable
+# An over-the-top upgrade starts with the previous release still resident.
+printf 'droid_lkm 1234567 0 - Live 0x0\n' >"$MOCK/proc/modules"
+# customize.sh refuses any kernel outside the whitelist and the host kernel is
+# not it, so the installer harness gets a fake uname reporting the mock release.
+mkdir -p "$WORK/fakebin"
+cat >"$WORK/fakebin/uname" <<FAKEUNAME
+#!/bin/sh
+case "\$1" in
+-r) printf '%s\n' "$REL" ;;
+*) printf 'Linux\n' ;;
+esac
+FAKEUNAME
+chmod +x "$WORK/fakebin/uname"
+# The shipped installer relies on the built-in BTF table (stable ships no
+# etc/preflight.conf), so the STAGED copy gets a recording shim that pins the
+# mock BTF digest and captures the real argv.  The source tree is untouched.
+cat >"$MOD/bin/ds-preflight" <<'SHIM'
+#!/bin/sh
+printf '%s\n' "$@" >"$DS_INSTALL_ARGV"
+exec "$DS_REAL_PREFLIGHT" --config "$DS_INSTALL_CONFIG" "$@"
+SHIM
+chmod +x "$MOD/bin/ds-preflight"
+{
+    printf 'btf_sha256.%s=%s\n' "$REL" \
+        "$(sha256sum "$MOCK/sys/kernel/btf/vmlinux" | awk '{print $1}')"
+    printf 'data_dir=/data\nmin_free_mib=64\npidns_init_inode=4026531836\n'
+} >"$WORK/install-preflight.conf"
+cat >"$WORK/ksu-installer.sh" <<'HARNESS'
+#!/bin/sh
+# Host stand-in for the KernelSU installer environment: $KSU, $MODPATH and the
+# four helpers are everything customize.sh may rely on.
+KSU=true
+MODPATH=$1
+ui_print() { printf '%s\n' "$*"; }
+abort() { printf 'ABORT %s\n' "$*"; exit 1; }
+set_perm() { :; }
+set_perm_recursive() { :; }
+. "$MODPATH/customize.sh"
+HARNESS
+DS_ROOT=$MOCK \
+    DS_GUARD_DIR=$MOCK/data/adb/ds_guard \
+    DS_STATE_DIR=$MOCK/dev/.xring_o1_droidspaces \
+    DS_KSUD=$MOCK/data/adb/ksud \
+    DS_INSTALL_ARGV=$WORK/install-argv.txt \
+    DS_INSTALL_CONFIG=$WORK/install-preflight.conf \
+    DS_REAL_PREFLIGHT=$HOST_PREFLIGHT \
+    PATH="$WORK/fakebin:$MOCK/bin:$PATH" \
+    sh "$WORK/ksu-installer.sh" "$MOD" >"$WORK/upgrade-install.out" 2>&1
+expect_eq "$?" 0
+check "installer completed instead of aborting" \
+    grep -q '预检通过' "$WORK/upgrade-install.out"
+check "installer never reached the abort path" \
+    bash -c "! grep -q '^ABORT' '$WORK/upgrade-install.out'"
+check "install-time preflight passed --no-backend-check" \
+    grep -qx -- '--no-backend-check' "$WORK/install-argv.txt"
+check "gate 7 is recorded as SKIP in preflight.log" \
+    grep -q 'backend *SKIP' "$MOD/preflight.log"
+check "the installer still loaded nothing" \
+    bash -c "! grep -q 'insmod' '$MOD/load.log' 2>/dev/null"
+
+CASE=stable-upgrade-gate7-regression
+# Same mock state, same payload, but without the install-time skip: this is the
+# exact command shape that used to abort every upgrade with exit 16.
+DROID=$(sha256sum "$MOD/kernel/droid_lkm.ko" | awk '{print $1}')
+"$HOST_PREFLIGHT" --root "$MOCK" --config "$WORK/install-preflight.conf" \
+    --no-symbol-check --payload "$MOD/kernel/droid_lkm.ko" \
+    --payload-sha256 "$DROID" >"$WORK/upgrade-gate7.out" 2>&1
+expect_eq "$?" 16
+check "gate 7 names the resident backend" \
+    grep -q 'droid_lkm is resident' "$WORK/upgrade-gate7.out"
+check "the block is DS_E_BACKEND, not a generic failure" \
+    grep -q 'BLOCKED (exit 16)' "$WORK/upgrade-gate7.out"
+
+CASE=stable-boot-gate7-retained
+new_mock
+stage_module stable
+# A competing backend is resident at boot: droidspaces_ns plus the native PID
+# namespace support it brings.  service.sh must still refuse to load anything.
+printf 'droidspaces_ns 1234567 0 - Live 0x0\n' >"$MOCK/proc/modules"
+printf 'ffff8000000000ff T pidns_operations\n' >>"$MOCK/proc/kallsyms"
+run_script "$MOD/service.sh" >"$WORK/upgrade-boot.out" 2>&1
+expect_eq "$?" 0
+check "service.sh never passes the install-time skip" \
+    bash -c "! grep -q -- '--no-backend-check' '$ROOT/modules/stable/service.sh'"
+check "service.sh refused the load with exit 16" \
+    grep -q 'ds-preflight refused the load (exit 16)' "$MOD/load.log"
+check "service.sh loaded nothing" \
+    bash -c "! grep -q 'insmod' '$MOD/load.log'"
+check "service.sh published the block in status.txt" \
+    grep -q '已拦截' "$MOD/status.txt"
+check "the sentinel was never armed" test "$(seq_of armed_seq)" = 0
+check "no disable file (the breaker did not fire)" test ! -f "$MOD/disable"
+
+# ---------------------------------------------------------------------------
+# 7c. KernelSU static read-only WebUI status panel (T24)
+# ---------------------------------------------------------------------------
+CASE=webui-static-panel
+WEBROOT=$ROOT/modules/userns/webroot
+WINDEX=$WEBROOT/index.html
+check "webroot/index.html ships" test -f "$WINDEX"
+check "webroot is one self-contained page" \
+    test "$(find "$WEBROOT" -type f | wc -l | tr -d ' ')" -eq 1
+check "valid HTML document" bash -c \
+    "grep -qi '<!DOCTYPE html>' '$WINDEX' && grep -q '</html>' '$WINDEX'"
+check "no external URL of any kind" \
+    bash -c "! grep -qE 'https?://|//cdn' '$WINDEX'"
+check "no external script, stylesheet or font" \
+    bash -c "! grep -qE '<script[^>]+src=|<link[^>]+href=|@import|url\\(https?:' '$WINDEX'"
+check "no network API" \
+    bash -c "! grep -qE 'fetch\\(|XMLHttpRequest|WebSocket' '$WINDEX'"
+check "no polling timer (nothing runs in the background)" \
+    bash -c "! grep -qE 'setInterval\\(|setTimeout\\(' '$WINDEX'"
+check "goes through the KernelSU exec bridge" grep -q 'ksu.exec' "$WINDEX"
+check "lists all five payload modules" bash -c \
+    "for m in droidspaces_ns ds_xt_addrtype ds_ip6table_nat ds_devtmpfs ds_macvlan; do grep -q \"\$m\" '$WINDEX' || exit 1; done"
+check "shows the sentinel counters" bash -c \
+    "grep -q 'armed_seq' '$WINDEX' && grep -q 'ok_seq' '$WINDEX'"
+check "shows status.txt and preflight.log" bash -c \
+    "grep -q 'status.txt' '$WINDEX' && grep -q 'preflight.log' '$WINDEX'"
+check "read-only: no loader, no sentinel write, no file mutation" bash -c \
+    "! grep -qEi 'insmod|rmmod|ksud module|chmod|chown|mkdir|tee ' '$WINDEX'"
+check "no restart or kill command" bash -c \
+    "! grep -qEi 'reboot|svc power|setprop ctl|pkill|killall' '$WINDEX'"
+check "no host path or hand-off name" bash -c \
+    "! grep -q -e '/ho""me/h""u' -e 'HA""ND""OFF' '$WINDEX'"
+
 CASE=archives-exist
 if [ ! -d "$ROOT/dist" ] || ! ls "$ROOT"/dist/*.zip >/dev/null 2>&1; then
     skip "no dist/ archives in a fresh clone (binaries stay out of git); run package-antibrick.py first for full coverage"
@@ -662,6 +801,12 @@ if [ -f "$ZIP" ]; then
     check "action.sh stored 0755" bash -c "unzip -Z '$ZIP' action.sh | grep -q '^-rwxr-xr-x'"
     check "ds-fix-container-systemd stored 0755" bash -c \
         "unzip -Z '$ZIP' bin/ds-fix-container-systemd | grep -q '^-rwxr-xr-x'"
+    check "archive carries the WebUI entry point" \
+        bash -c "unzip -l '$ZIP' | grep -q 'webroot/index.html'"
+    check "webroot/index.html stored 0644" bash -c \
+        "unzip -Z '$ZIP' webroot/index.html | grep -q '^-rw-r--r--'"
+    check "archive carries no reboot/restart/pkill/killall (WebUI included)" \
+        bash -c "! unzip -p '$ZIP' webroot/index.html | grep -qEi 'reboot|pkill|killall'"
 else
     skip "missing $ZIP (fresh clone: build it with package-antibrick.py)"
 fi

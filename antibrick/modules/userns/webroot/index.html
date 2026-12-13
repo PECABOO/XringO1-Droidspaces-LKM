@@ -1,0 +1,455 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>XringO1 anti-brick 状态面板</title>
+<!--
+  Static, read-only KernelSU WebUI panel.
+
+  Ground rules this file is built around (asserted by test-antibrick.sh and
+  package-antibrick.py, not just promised here):
+
+    * no network dependency of any kind: every byte of CSS and JS is inline,
+      no third-party script, stylesheet or font is referenced, and the page
+      never issues an HTTP request - it works fully offline;
+    * no background activity: nothing is scheduled, polled or kept running.
+      One read-only shell query runs when the page opens, and again only when
+      the operator taps "刷新";
+    * read-only: the query only cats/greps /proc/modules, /sys/module/*,
+      status.txt, preflight.log and the guard counters.  It never loads or
+      unloads a module, never writes a file and never touches the sentinel;
+    * it is a viewer, not a control surface: nothing here can stop, disable
+      or reset anything.  Recovery stays on the documented ds-guard path.
+-->
+<style>
+  :root {
+    --bg: #0f1216;
+    --panel: #171c22;
+    --panel-2: #1d242c;
+    --line: #2a333d;
+    --fg: #e6edf3;
+    --muted: #8b98a5;
+    --ok: #3fb950;
+    --warn: #d29922;
+    --bad: #f85149;
+    --accent: #58a6ff;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--fg);
+    font: 15px/1.55 -apple-system, "Segoe UI", Roboto, "Noto Sans CJK SC", sans-serif;
+    padding: 14px 12px 28px;
+    -webkit-text-size-adjust: 100%;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+  }
+  h1 { font-size: 17px; margin: 0; font-weight: 600; letter-spacing: .2px; }
+  .tag {
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    color: var(--muted);
+    background: var(--panel-2);
+  }
+  .tag.ro { color: var(--accent); border-color: #24405c; }
+  button {
+    margin-left: auto;
+    font: inherit;
+    font-size: 13px;
+    color: var(--fg);
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 6px 14px;
+    cursor: pointer;
+  }
+  button:active { background: #26303a; }
+  button[disabled] { opacity: .5; cursor: default; }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 12px 13px;
+    margin-bottom: 10px;
+  }
+  .card h2 {
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: .8px;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin: 0 0 9px;
+  }
+  .kv { display: grid; grid-template-columns: 7.5em 1fr; gap: 4px 10px; font-size: 13px; }
+  .kv dt { color: var(--muted); }
+  .kv dd { margin: 0; word-break: break-all; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12.5px; }
+  ul.ko { list-style: none; margin: 0; padding: 0; }
+  ul.ko li {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 7px 0;
+    border-top: 1px solid var(--line);
+    font-size: 13px;
+  }
+  ul.ko li:first-child { border-top: 0; }
+  ul.ko .name { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; }
+  ul.ko .file { color: var(--muted); font-size: 11px; display: block; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex: 0 0 auto; }
+  .dot.on { background: var(--ok); box-shadow: 0 0 6px rgba(63,185,80,.6); }
+  .dot.off { background: #39424c; }
+  .state { margin-left: auto; font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .state.on { color: var(--ok); }
+  .counters { display: flex; gap: 10px; }
+  .counter {
+    flex: 1;
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    padding: 8px 10px;
+    text-align: center;
+  }
+  .counter .n { font-size: 22px; font-weight: 600; font-family: ui-monospace, Menlo, monospace; }
+  .counter .l { font-size: 11px; color: var(--muted); letter-spacing: .4px; }
+  .verdict { margin-top: 9px; font-size: 13px; }
+  .verdict.ok { color: var(--ok); }
+  .verdict.warn { color: var(--warn); }
+  .verdict.bad { color: var(--bad); }
+  .status-line {
+    font-size: 13px;
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    padding: 9px 11px;
+    word-break: break-word;
+  }
+  pre.log {
+    margin: 0;
+    padding: 9px 10px;
+    background: #0c0f13;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    font: 11.5px/1.5 ui-monospace, Menlo, monospace;
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 46vh;
+    overflow: auto;
+  }
+  pre.log .l-fail { color: var(--bad); }
+  pre.log .l-warn { color: var(--warn); }
+  pre.log .l-ok { color: var(--ok); }
+  .empty { color: var(--muted); font-size: 12.5px; }
+  footer { color: var(--muted); font-size: 11.5px; text-align: center; margin-top: 14px; line-height: 1.7; }
+  .banner {
+    border: 1px solid #5a3a12;
+    background: #2a1d0b;
+    color: #e3b341;
+    border-radius: 10px;
+    padding: 10px 12px;
+    font-size: 13px;
+    margin-bottom: 10px;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>XringO1 anti-brick</h1>
+  <span class="tag ro">只读</span>
+  <span class="tag" id="tier">USER_NS 档</span>
+  <button id="refresh" type="button">刷新</button>
+</header>
+
+<div class="banner" id="bridge" hidden>
+  未检测到 KernelSU WebUI 接口：当前为纯静态预览，所有字段保持空值。
+</div>
+
+<section class="card">
+  <h2>运行环境</h2>
+  <dl class="kv">
+    <dt>内核</dt><dd id="kernel">—</dd>
+    <dt>模块目录</dt><dd id="moddir">—</dd>
+    <dt>KernelSU</dt><dd id="ksud">—</dd>
+    <dt>mode</dt><dd id="mode">—</dd>
+  </dl>
+</section>
+
+<section class="card">
+  <h2>载荷驻留（5 个 .ko）</h2>
+  <ul class="ko" id="ko-list"></ul>
+  <div class="empty" id="ko-empty">读取中…</div>
+</section>
+
+<section class="card">
+  <h2>熔断哨兵</h2>
+  <div class="counters">
+    <div class="counter"><div class="n" id="armed">—</div><div class="l">armed_seq</div></div>
+    <div class="counter"><div class="n" id="okseq">—</div><div class="l">ok_seq</div></div>
+  </div>
+  <div class="verdict" id="verdict">读取中…</div>
+  <dl class="kv" style="margin-top:9px">
+    <dt>disable</dt><dd id="disable">—</dd>
+    <dt>breaker.log</dt><dd id="breaker">—</dd>
+  </dl>
+</section>
+
+<section class="card">
+  <h2>status.txt</h2>
+  <div class="status-line" id="status">读取中…</div>
+</section>
+
+<section class="card">
+  <h2>preflight.log 摘要（末 40 行）</h2>
+  <pre class="log" id="preflight">读取中…</pre>
+</section>
+
+<footer>
+  数据来自一次只读查询：/proc/modules、/sys/module/*、status.txt、preflight.log、哨兵计数。<br>
+  本面板不加载/卸载模块、不写入任何文件、不改动哨兵；恢复请用 ds-guard reset。
+</footer>
+
+<script>
+(function () {
+  "use strict";
+
+  // The five payloads of this tier.  File names are what ships in kernel/,
+  // module names are what the loader reports in /proc/modules.
+  var PAYLOADS = [
+    { mod: "droidspaces_ns", file: "droidspaces-ns-o1-fuse-pidref-v35-current.ko", note: "USER_NS 核心" },
+    { mod: "ds_xt_addrtype", file: "ds_xt_addrtype-kallrecon-g284-diag.ko", note: "Docker addrtype" },
+    { mod: "ds_ip6table_nat", file: "ds_ip6table_nat.ko", note: "IPv6 NAT" },
+    { mod: "ds_devtmpfs", file: "ds_devtmpfs.ko", note: "permanent，载入后需重启卸载" },
+    { mod: "ds_macvlan", file: "ds_macvlan.ko", note: "macvlan" }
+  ];
+
+  // One read-only shell query.  Every command below only reads: grep/cat/head/
+  // tail/test/uname.  No writes, no loader calls, no sentinel changes.
+  var QUERY = [
+    "MOD=",
+    "for d in /data/adb/modules/xring_o1_droidspaces_userns /data/adb/modules_update/xring_o1_droidspaces_userns; do",
+    '  if [ -d "$d" ]; then MOD=$d; break; fi',
+    "done",
+    'printf "MODDIR=%s\\n" "${MOD:-unknown}"',
+    'printf "KERNEL=%s\\n" "$(uname -r 2>/dev/null)"',
+    "KSUD=/data/adb/ksud",
+    'if [ -x "$KSUD" ]; then printf "KSUD=%s\\n" "$("$KSUD" -V 2>/dev/null | head -n 1)"; else printf "KSUD=\\n"; fi',
+    'if [ -n "$MOD" ] && [ -f "$MOD/mode" ]; then printf "MODE=%s\\n" "$(head -n 1 "$MOD/mode" 2>/dev/null)"; else printf "MODE=\\n"; fi',
+    "for m in droidspaces_ns ds_xt_addrtype ds_ip6table_nat ds_devtmpfs ds_macvlan; do",
+    "  r=0",
+    '  if grep -q "^$m " /proc/modules 2>/dev/null; then r=1; fi',
+    "  s=0",
+    '  if [ -d "/sys/module/$m" ]; then s=1; fi',
+    '  printf "KO=%s %s %s\\n" "$m" "$r" "$s"',
+    "done",
+    "G=/data/adb/ds_guard",
+    'printf "ARMED=%s\\n" "$(cat "$G/armed_seq" 2>/dev/null)"',
+    'printf "OKSEQ=%s\\n" "$(cat "$G/ok_seq" 2>/dev/null)"',
+    'if [ -n "$MOD" ] && [ -f "$MOD/disable" ]; then printf "DISABLE=1\\n"; else printf "DISABLE=0\\n"; fi',
+    'if [ -s "$G/breaker.log" ]; then printf "BREAKER=%s\\n" "$(head -n 1 "$G/breaker.log" 2>/dev/null)"; else printf "BREAKER=\\n"; fi',
+    'if [ -n "$MOD" ] && [ -f "$MOD/status.txt" ]; then printf "STATUS=%s\\n" "$(head -n 1 "$MOD/status.txt" 2>/dev/null)"; else printf "STATUS=\\n"; fi',
+    'printf "PREFLIGHT_BEGIN\\n"',
+    'if [ -n "$MOD" ] && [ -f "$MOD/preflight.log" ]; then tail -n 40 "$MOD/preflight.log" 2>/dev/null; fi',
+    'printf "PREFLIGHT_END\\n"'
+  ].join("\n");
+
+  var $ = function (id) { return document.getElementById(id); };
+
+  function setText(id, text) {
+    var el = $(id);
+    if (el) el.textContent = text;
+  }
+
+  // Run QUERY through the manager bridge.  KernelSU exposes ksu.exec in two
+  // shapes depending on version: exec(cmd, cbName) with a global callback, or
+  // exec(cmd, optionsJson, cbName).  A few builds return stdout synchronously.
+  // All three are handled; nothing is polled and no timer is used.
+  function runQuery() {
+    return new Promise(function (resolve) {
+      if (!window.ksu || typeof window.ksu.exec !== "function") {
+        resolve({ ok: false, out: "", err: "ksu bridge unavailable" });
+        return;
+      }
+      var name = "__ds_webui_exec_cb";
+      var settled = false;
+      window[name] = function (code, out, err) {
+        if (settled) return;
+        settled = true;
+        try { delete window[name]; } catch (e) { window[name] = undefined; }
+        resolve({ ok: code === 0, out: out || "", err: err || "" });
+      };
+      var ret;
+      try {
+        if (window.ksu.exec.length >= 3) {
+          ret = window.ksu.exec(QUERY, JSON.stringify({ cwd: "/" }), name);
+        } else {
+          ret = window.ksu.exec(QUERY, name);
+        }
+      } catch (e) {
+        if (!settled) {
+          settled = true;
+          resolve({ ok: false, out: "", err: String(e) });
+        }
+        return;
+      }
+      if (!settled && typeof ret === "string" && ret.length) {
+        settled = true;
+        try { delete window[name]; } catch (e) { window[name] = undefined; }
+        resolve({ ok: true, out: ret, err: "" });
+      } else if (!settled && ret && typeof ret === "object" && typeof ret.stdout === "string") {
+        settled = true;
+        try { delete window[name]; } catch (e) { window[name] = undefined; }
+        resolve({ ok: ret.errno === 0, out: ret.stdout, err: ret.stderr || "" });
+      }
+    });
+  }
+
+  function parse(text) {
+    var data = { ko: {}, preflight: [] };
+    var inPre = false;
+    text.split("\n").forEach(function (line) {
+      if (line === "PREFLIGHT_BEGIN") { inPre = true; return; }
+      if (line === "PREFLIGHT_END") { inPre = false; return; }
+      if (inPre) { data.preflight.push(line); return; }
+      var i = line.indexOf("=");
+      if (i < 1) return;
+      var key = line.slice(0, i);
+      var val = line.slice(i + 1);
+      if (key === "KO") {
+        var p = val.split(" ");
+        if (p.length >= 3) data.ko[p[0]] = { proc: p[1] === "1", sys: p[2] === "1" };
+      } else {
+        data[key] = val;
+      }
+    });
+    return data;
+  }
+
+  function num(v) {
+    if (typeof v !== "string" || !/^[0-9]+$/.test(v.trim())) return null;
+    return parseInt(v.trim(), 10);
+  }
+
+  function renderKo(data) {
+    var list = $("ko-list");
+    list.textContent = "";
+    var resident = 0;
+    PAYLOADS.forEach(function (p) {
+      var st = data.ko[p.mod] || { proc: false, sys: false };
+      if (st.proc) resident++;
+      var li = document.createElement("li");
+      var dot = document.createElement("span");
+      dot.className = "dot " + (st.proc ? "on" : "off");
+      var box = document.createElement("div");
+      var name = document.createElement("span");
+      name.className = "name";
+      name.textContent = p.mod;
+      var file = document.createElement("span");
+      file.className = "file";
+      file.textContent = p.file + " · " + p.note;
+      box.appendChild(name);
+      box.appendChild(file);
+      var state = document.createElement("span");
+      state.className = "state" + (st.proc ? " on" : "");
+      state.textContent = st.proc ? "已驻留" : "未驻留";
+      li.appendChild(dot);
+      li.appendChild(box);
+      li.appendChild(state);
+      list.appendChild(li);
+    });
+    $("ko-empty").hidden = true;
+    setText("tier", "USER_NS 档 · " + resident + "/5 驻留");
+  }
+
+  function renderSentinel(data) {
+    var armed = num(data.ARMED);
+    var ok = num(data.OKSEQ);
+    setText("armed", armed === null ? "—" : String(armed));
+    setText("okseq", ok === null ? "—" : String(ok));
+    var v = $("verdict");
+    v.className = "verdict";
+    if (armed === null || ok === null) {
+      v.textContent = "哨兵计数不可读（未安装或权限不足）。";
+      v.classList.add("warn");
+    } else if (armed > ok) {
+      v.textContent = "armed_seq > ok_seq：上次开机在加载内核模块时中断，post-fs-data 会熔断本模块。";
+      v.classList.add("bad");
+    } else if (armed === 0 && ok === 0) {
+      v.textContent = "计数为 0：本模块尚未尝试过任何加载。";
+    } else {
+      v.textContent = "armed_seq = ok_seq：最近一次加载已确认完成，哨兵正常。";
+      v.classList.add("ok");
+    }
+    setText("disable", data.DISABLE === "1" ? "存在（模块已禁用）" : "不存在");
+    setText("breaker", data.BREAKER ? data.BREAKER : "无");
+  }
+
+  function renderPreflight(lines) {
+    var pre = $("preflight");
+    pre.textContent = "";
+    var body = lines.filter(function (l) { return l.trim() !== ""; });
+    if (!body.length) {
+      pre.textContent = "preflight.log 不存在或为空（尚未在设备上安装/运行过预检）。";
+      return;
+    }
+    body.forEach(function (line) {
+      var span = document.createElement("span");
+      span.textContent = line + "\n";
+      if (/\bFAIL\b|BLOCKED/.test(line)) span.className = "l-fail";
+      else if (/\bWARN\b|\bSKIP\b/.test(line)) span.className = "l-warn";
+      else if (/\bOK\b/.test(line)) span.className = "l-ok";
+      pre.appendChild(span);
+    });
+  }
+
+  function render(data) {
+    setText("kernel", data.KERNEL || "—");
+    setText("moddir", data.MODDIR || "—");
+    setText("ksud", data.KSUD || "—");
+    setText("mode", data.MODE || "—");
+    renderKo(data);
+    renderSentinel(data);
+    setText("status", data.STATUS || "status.txt 不存在（尚未加载过）。");
+    renderPreflight(data.preflight);
+  }
+
+  var busy = false;
+
+  function refresh() {
+    if (busy) return;
+    busy = true;
+    var btn = $("refresh");
+    btn.disabled = true;
+    btn.textContent = "读取中…";
+    runQuery().then(function (res) {
+      if (!res.ok && !res.out) {
+        $("bridge").hidden = false;
+        setText("ko-empty", "无法读取：" + (res.err || "未知错误"));
+      } else {
+        $("bridge").hidden = true;
+        render(parse(res.out));
+      }
+    }).catch(function (e) {
+      $("bridge").hidden = false;
+      setText("ko-empty", "无法读取：" + String(e));
+    }).then(function () {
+      busy = false;
+      btn.disabled = false;
+      btn.textContent = "刷新";
+    });
+  }
+
+  $("refresh").addEventListener("click", refresh);
+  refresh();
+})();
+</script>
+</body>
+</html>

@@ -46,12 +46,25 @@ set_perm "$MODPATH/common.sh" 0 0 0755
 
 ui_print '- 作者：ayyy7128 & PECABOO'
 ui_print "- 内核检查通过：$(uname -r)"
+# Gate 7 (single backend) is skipped at install time on purpose.
+#
+# An over-the-top upgrade starts from exactly the state gate 7 rejects: the
+# previous stable release is still resident, so /proc/modules lists droid_lkm
+# and the gate fails closed with DS_E_BACKEND (exit 16).  The operator then has
+# to restart the device before the ZIP installs at all - a pointless detour:
+# the installer never loads anything, and the mutual-exclusion decision belongs
+# to the boot that actually loads.
+#
+# The boot-time gate is NOT weakened: service.sh still calls ds-preflight
+# without --no-backend-check, right before the first load, so a competing
+# backend (native PID namespaces, droidspaces_ns, a foreign pid namespace) is
+# still refused there.  See the stable-upgrade cases in test-antibrick.sh.
 ui_print '- 正在执行安装前预检（不会加载任何内核模块）……'
-if "$MODPATH/bin/ds-preflight" --root "${DS_ROOT:-}" --no-symbol-check \
+if "$MODPATH/bin/ds-preflight" --root "${DS_ROOT:-}" --no-backend-check --no-symbol-check \
     --payload "$MODPATH/kernel/droid_lkm.ko" \
     --payload-sha256 8e5a30b122975e8eb751253cafd0b06bb31fc7a932bb305b5f4461b61164ea6e \
     >"$MODPATH/preflight.log" 2>&1; then
-    ui_print '- 预检通过：8 道闸门全部放行。'
+    ui_print '- 预检通过：安装期闸门全部放行（后端互斥由开机 service.sh 把关）。'
 else
     preflight_rc=$?
     ui_print "! 预检未通过（退出码 $preflight_rc），详见模块目录 preflight.log。"
@@ -59,6 +72,7 @@ else
     abort '! ds-preflight 拒绝安装。'
 fi
 ui_print '- 本次安装不会立即加载；开机 boot_completed 之后由 service.sh 加载。'
+ui_print '- 旧版 droid_lkm 仍在运行时可直接覆盖刷入，无需先重启；后端互斥由开机预检判定。'
 ui_print '- 若加载过程中断，下次开机 post-fs-data 会自动熔断并禁用本模块。'
 ui_print '- 容器 systemd 233/RUNTIME_DIRECTORY 修复（全新 Ubuntu 26.04 等 systemd 259 容器）：bin/ds-fix-container-systemd <容器名>（--revert 撤销）。'
 ui_print '- 恢复方式：root shell 执行 bin/ds-guard reset 或删除模块目录下的 disable。'

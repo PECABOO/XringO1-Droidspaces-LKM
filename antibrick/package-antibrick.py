@@ -73,6 +73,22 @@ SCRIPT_SUFFIXES = (".sh",)
 EXTRA_SCRIPTS = ("action.sh", "bin/ds-guard", "bin/ds-userns-on",
                  "bin/ds-fix-container-systemd")
 
+# The KernelSU WebUI entry point.  One self-contained page: everything it needs
+# is inline, so the archive must not grow a second web asset (a stylesheet, a
+# script file, an icon) that could pull in a network dependency later.
+WEBUI_INDEX = "webroot/index.html"
+WEBUI_TOKENS = (
+    "droidspaces_ns", "ds_xt_addrtype", "ds_ip6table_nat", "ds_devtmpfs",
+    "ds_macvlan", "armed_seq", "ok_seq", "status.txt", "preflight.log",
+    "ksu.exec",
+)
+# A read-only viewer must never be able to change state or reach the network.
+WEBUI_FORBIDDEN = (
+    "insmod", "rmmod", "reboot", "svc power", "setprop ctl", "pkill",
+    "killall", "http://", "https://", "//cdn", "@import", "<script src",
+    "fetch(", "XMLHttpRequest", "setInterval(", "setTimeout(",
+)
+
 FORBIDDEN_COMMANDS = (
     "reboot",
     "svc power reboot",
@@ -289,6 +305,33 @@ def check_userns(mod: dict) -> None:
     elif (mod["dir"] / "mode").read_text(encoding="utf-8").strip() not in ("l0", "off"):
         fail("userns: mode must be l0 or off")
 
+    # T24: the KernelSU status panel ships inside the module and must stay a
+    # static, read-only, network-free viewer.
+    check_webui(mod, label)
+
+
+def check_webui(mod: dict, label: str) -> None:
+    """The status panel must stay static, read-only and self-contained."""
+    webroot = mod["dir"] / "webroot"
+    index = webroot / "index.html"
+    if not index.is_file():
+        fail(f"{label}: missing {WEBUI_INDEX} (KernelSU WebUI entry point)")
+        return
+    files = sorted(p.relative_to(webroot).as_posix()
+                   for p in webroot.rglob("*") if p.is_file())
+    if files != ["index.html"]:
+        fail(f"{label}:webroot: expected a single self-contained index.html, "
+             f"found {files}")
+    text = index.read_text(encoding="utf-8")
+    if "\r" in text:
+        fail(f"{label}:{WEBUI_INDEX}: CRLF line endings")
+    for token in WEBUI_FORBIDDEN:
+        if token in text:
+            fail(f"{label}:{WEBUI_INDEX}: forbidden token '{token}'")
+    for token in WEBUI_TOKENS:
+        if token not in text:
+            fail(f"{label}:{WEBUI_INDEX}: missing '{token}'")
+
 
 def check_payloads(mod: dict, label: str) -> None:
     kernel = mod["dir"] / "kernel"
@@ -410,6 +453,12 @@ def build(mod: dict, out_dir: Path) -> Path:
                 info = archive.getinfo(required)
                 if (info.external_attr >> 16) & 0o777 != 0o755:
                     fail(f"{label}: {required} is not stored as 0755")
+            if WEBUI_INDEX not in names:
+                fail(f"{label}: archive is missing {WEBUI_INDEX}")
+            else:
+                info = archive.getinfo(WEBUI_INDEX)
+                if (info.external_attr >> 16) & 0o777 != 0o644:
+                    fail(f"{label}: {WEBUI_INDEX} is not stored as 0644")
         if "kernel/SHA256SUMS" not in names:
             fail(f"{label}: archive is missing kernel/SHA256SUMS")
     return out

@@ -13,6 +13,10 @@ modules.order
 build/
 bin/ds-preflight
 bin/ds-preflight-host
+# The patterns above are anchored to the repository root; the packer stages the
+# same prebuilt binaries one level down, where they must stay untracked too.
+**/bin/ds-preflight
+**/bin/ds-preflight-host
 
 # Editor / OS noise
 *.swp
