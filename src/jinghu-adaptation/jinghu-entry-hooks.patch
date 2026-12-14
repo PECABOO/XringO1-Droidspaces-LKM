@@ -1,0 +1,562 @@
+diff --git a/src/hook/ds_hook.c b/src/hook/ds_hook.c
+index 83e6038..e215a2c 100644
+--- a/src/hook/ds_hook.c
++++ b/src/hook/ds_hook.c
+@@ -68,7 +68,7 @@ const char *ds_hook_mode_name(void)
+ }
+ 
+ // every install lands here so the load report can name the ones that failed
+-#define DS_HOOK_RECORDS 8
++#define DS_HOOK_RECORDS 64
+ 
+ static struct ds_hook *ds_hook_list[DS_HOOK_RECORDS];
+ static unsigned int ds_hook_count;
+@@ -101,6 +101,11 @@ static int ds_hook_route_install(struct ds_hook *h, const char *sym,
+ 	} else {
+ 		h->own.adjust = hk_kprobe_adjust_pad;
+ 		h->own.guard = guard;
++		/* The replacement may run before register_kprobe returns. */
++		h->redir = &h->own;
++		h->route = route;
++		h->addr = hk_resolve(sym);
++		h->orig = h->addr;
+ 	}
+ 	ret = hk_redir_install(&h->own, sym, wrap, how);
+ 	if (ret)
+@@ -241,6 +246,33 @@ int ds_hook_install_kprobe(struct ds_hook *h, const char *sym,
+ 	return 0;
+ }
+ 
++int ds_hook_install_kprobe_at(struct ds_hook *h, unsigned long addr,
++			      unsigned long repl, const char *name)
++{
++	int ret;
++
++	if (!h || !addr || !repl || !name)
++		return -EINVAL;
++	if (ds_hook_mode == DS_HOOK_TEXT_ONLY)
++		return -EOPNOTSUPP;
++	memset(h, 0, sizeof(*h));
++	h->name = name;
++	h->own.adjust = hk_kprobe_adjust_pad;
++	h->own.guard = HK_REDIR_GUARD_TASK;
++	h->own.pin = true;
++	/* The dispatcher can run as soon as register_kprobe arms the entry. */
++	h->redir = &h->own;
++	h->route = DS_HOOK_KPROBE;
++	h->addr = addr;
++	h->orig = addr;
++	ret = hk_redir_install_at(&h->own, addr, repl, HK_REDIR_KPROBE);
++	if (ret)
++		return ret;
++	h->live = true;
++	ds_hook_track(h);
++	return 0;
++}
++
+ int ds_hook_install_slot(struct ds_hook *h, void **slot, const void *repl,
+ 			 const char *sym, const char *wrap)
+ {
+@@ -338,13 +370,22 @@ int ds_hook_remove(struct ds_hook *h)
+ 	}
+ 	if (ret)
+ 		ds_hook_warn("hook %s did not come back (%d)\n", h->name, ret);
+-	h->live = false;
++	else
++		h->live = false;
+ 	return ret;
+ }
+ 
+ void ds_hook_exit(void)
+ {
+-	/* the library owns every auto route it installed, this takes them back */
++	unsigned int i;
++
++	/* direct routes belong to the hook record; vendorcompat owns auto routes */
++	for (i = 0; i < ds_hook_count; i++) {
++		struct ds_hook *h = ds_hook_list[i];
++
++		if (h->live && h->redir == &h->own)
++			(void)ds_hook_remove(h);
++	}
+ 	vc_exit();
+ }
+ 
+diff --git a/src/hook/ds_hook.h b/src/hook/ds_hook.h
+index 2ee613b..81f56b5 100644
+--- a/src/hook/ds_hook.h
++++ b/src/hook/ds_hook.h
+@@ -47,6 +47,8 @@ int ds_hook_install_guard(struct ds_hook *h, const char *sym, const char *wrap,
+ int ds_hook_install_text(struct ds_hook *h, const char *sym, const char *wrap);
+ int ds_hook_install_kprobe(struct ds_hook *h, const char *sym,
+ 			   const char *wrap);
++int ds_hook_install_kprobe_at(struct ds_hook *h, unsigned long addr,
++			      unsigned long repl, const char *name);
+ int ds_hook_install_slot(struct ds_hook *h, void **slot, const void *repl,
+ 			 const char *sym, const char *wrap);
+ 
+diff --git a/src/main/core/main.c b/src/main/core/main.c
+index 6b346e3..a96ae96 100644
+--- a/src/main/core/main.c
++++ b/src/main/core/main.c
+@@ -33,7 +33,7 @@ static bool droid_lkm_ready;
+ 
+ bool droid_lkm_is_ready(void)
+ {
+-	return droid_lkm_ready;
++	return smp_load_acquire(&droid_lkm_ready);
+ }
+ 
+ bool droid_lkm_mqueue_fs_is_up(void)
+@@ -177,7 +177,7 @@ static int __init droid_lkm_init(void)
+ 	if (trusted) {
+ 		ret = droid_lkm_slot_init();
+ 		if (ret)
+-			goto err_ipcns;
++			goto err_slot;
+ 	} else {
+ 		droid_lkm_warn("syscall slots stay off: kernel layout not verified\n");
+ 	}
+@@ -211,16 +211,16 @@ static int __init droid_lkm_init(void)
+ 		goto err_slot;
+ 	}
+ 
+-	droid_lkm_ready = true;
++	smp_store_release(&droid_lkm_ready, true);
+ 	droid_lkm_info("ready\n");
+ 	return 0;
+ 
+ err_slot:
+-	droid_lkm_ready = false;
++	WRITE_ONCE(droid_lkm_ready, false);
+ 	droid_lkm_features_exit();
++	droid_lkm_status_exit();
+ 	droid_lkm_proc_exit();
+ 	droid_lkm_slot_exit();
+-err_ipcns:
+ 	droid_lkm_ipcns_exit();
+ 
+ 	droid_lkm_mqueue_fs_teardown();
+@@ -236,7 +236,7 @@ err_layout:
+ 
+ static void __exit droid_lkm_exit(void)
+ {
+-	droid_lkm_ready = false;
++	WRITE_ONCE(droid_lkm_ready, false);
+ 
+ 	if (droid_lkm_pidns_busy() || droid_lkm_ipcns_busy())
+ 		droid_lkm_warn("live container state at unload; those objects will be leaked\n");
+diff --git a/src/main/pidns/ds_proc.c b/src/main/pidns/ds_proc.c
+index 5cd405a..1f21d70 100644
+--- a/src/main/pidns/ds_proc.c
++++ b/src/main/pidns/ds_proc.c
+@@ -32,6 +32,9 @@ static struct inode_operations *droid_lkm_ns_dir_iops;
+ static const struct inode_operations *droid_lkm_ns_link_iops;
+ static const struct dentry_operations *droid_lkm_pid_dop;
+ static struct ds_hook droid_lkm_nsdir_hook;
++static bool droid_lkm_proc_ns_enable = true;
++module_param_named(proc_ns, droid_lkm_proc_ns_enable, bool, 0444);
++MODULE_PARM_DESC(proc_ns, "0 skips the permanently pinned proc namespace hook for unloadable syscall tests");
+ static struct dentry *(*droid_lkm_orig_ns_lookup)(struct inode *dir,
+ 					   struct dentry *dentry,
+ 					   unsigned int flags);
+@@ -249,6 +252,11 @@ int droid_lkm_proc_init(void)
+ {
+ 	int ret;
+ 
++	if (!droid_lkm_proc_ns_enable) {
++		droid_lkm_info("proc_ns=0: skip proc namespace links and permanent pin\n");
++		return 0;
++	}
++
+ 	droid_lkm_ns_dir_iops =
+ 		(struct inode_operations *)droid_lkm_sym("proc_ns_dir_inode_operations");
+ 	droid_lkm_pid_dop =
+diff --git a/src/main/pidns/ds_status.c b/src/main/pidns/ds_status.c
+index 09a9297..bd5aeed 100644
+--- a/src/main/pidns/ds_status.c
++++ b/src/main/pidns/ds_status.c
+@@ -278,6 +278,7 @@ int droid_lkm_status_init(void)
+ 		droid_lkm_status_can_insert = !droid_lkm_status_append;
+ 	}
+ 
++	droid_lkm_status_orig = (void *)droid_lkm_sym("proc_pid_status");
+ 	ret = ds_hook_install_text(&droid_lkm_status_hook, "proc_pid_status",
+ 				   "droid_lkm_status_wrap");
+ 	if (ret) {
+diff --git a/src/main/slot/ds_slot.c b/src/main/slot/ds_slot.c
+index 4a5212b..2c48721 100644
+--- a/src/main/slot/ds_slot.c
++++ b/src/main/slot/ds_slot.c
+@@ -263,6 +263,10 @@ static bool droid_lkm_ipc32_patched[ARRAY_SIZE(droid_lkm_ipc_slots)];
+ 
+ static bool droid_lkm_skip_sysvipc;
+ static bool droid_lkm_no_fake_ns;
++static bool droid_lkm_syscall_entry;
++module_param_named(syscall_entry, droid_lkm_syscall_entry, bool, 0444);
++MODULE_PARM_DESC(syscall_entry,
++	"use syscall-entry kprobes instead of writing syscall tables");
+ 
+ /* both tables patched at runtime, 18 syscalls plus unshare/reboot/clone/clone3 */
+ #define DROID_LKM_SLOT_SAVE_MAX 64
+@@ -278,10 +282,149 @@ static unsigned long *droid_lkm_compat_sys_call_table;
+ static struct droid_lkm_slot_save droid_lkm_slot_saves[DROID_LKM_SLOT_SAVE_MAX];
+ static int droid_lkm_slot_save_cnt;
+ 
++struct droid_lkm_entry_save {
++	unsigned long *tab;
++	int nr;
++	unsigned long orig;
++	droid_lkm_syscall_fn fn;
++	struct ds_hook hook;
++	struct ds_hook *owner;
++	char name[32];
++	bool published;
++	bool used;
++};
++
++static struct droid_lkm_entry_save droid_lkm_entries[DROID_LKM_SLOT_SAVE_MAX];
++
++/*
++ * Disabled syscalls can share a single ENOSYS entry. Redirect each distinct
++ * address once, then select by the saved userspace syscall number and ABI.
++ * Each distinct address has its own replacement, so its return probe accounts
++ * for exactly one module pin. The task guard covers calls to the original.
++ */
++static __nocfi noinline long
++droid_lkm_entry_dispatch(unsigned int owner_idx, const struct pt_regs *regs)
++{
++	struct droid_lkm_entry_save *entry = &droid_lkm_entries[owner_idx];
++	unsigned long *tab = compat_user_mode(regs) ?
++		droid_lkm_compat_sys_call_table : droid_lkm_sys_call_table;
++	long ret;
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(droid_lkm_entries); i++) {
++		struct droid_lkm_entry_save *s = &droid_lkm_entries[i];
++		if (!smp_load_acquire(&s->published) || s->tab != tab ||
++		    s->nr != regs->syscallno || s->owner != &entry->hook)
++			continue;
++		if (READ_ONCE(s->used) && droid_lkm_is_ready())
++			ret = s->fn(regs);
++		else
++			ret = ((droid_lkm_syscall_fn)s->orig)(regs);
++		goto out;
++	}
++	/* Unclaimed numbers sharing this address keep their original behavior. */
++	ret = ((droid_lkm_syscall_fn)entry->orig)(regs);
++out:
++	ds_hook_leave(&entry->hook);
++	return ret;
++}
++
++#define DROID_LKM_ENTRY_IDS(X) \
++	X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) \
++	X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15) \
++	X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) \
++	X(24) X(25) X(26) X(27) X(28) X(29) X(30) X(31) \
++	X(32) X(33) X(34) X(35) X(36) X(37) X(38) X(39) \
++	X(40) X(41) X(42) X(43) X(44) X(45) X(46) X(47) \
++	X(48) X(49) X(50) X(51) X(52) X(53) X(54) X(55) \
++	X(56) X(57) X(58) X(59) X(60) X(61) X(62) X(63)
++#define DROID_LKM_ENTRY_WRAP(n) \
++	static DROID_LKM_ENTRY noinline long \
++	droid_lkm_entry_##n(const struct pt_regs *regs) \
++	{ return droid_lkm_entry_dispatch(n, regs); }
++DROID_LKM_ENTRY_IDS(DROID_LKM_ENTRY_WRAP)
++#define DROID_LKM_ENTRY_PTR(n) droid_lkm_entry_##n,
++static const droid_lkm_syscall_fn droid_lkm_entry_wrappers[] = {
++	DROID_LKM_ENTRY_IDS(DROID_LKM_ENTRY_PTR)
++};
++
++static int droid_lkm_entry_patch(unsigned long *tab, int nr,
++				 unsigned long fn, unsigned long *orig_out)
++{
++	struct droid_lkm_entry_save *s = NULL;
++	struct ds_hook *owner = NULL;
++	unsigned long orig;
++	int i, ret;
++
++	if (!tab || nr < 0 ||
++	    copy_from_kernel_nofault(&orig, &tab[nr], sizeof(orig)))
++		return -EFAULT;
++	for (i = 0; i < ARRAY_SIZE(droid_lkm_entries); i++) {
++		struct droid_lkm_entry_save *e = &droid_lkm_entries[i];
++
++		if (e->used && e->tab == tab && e->nr == nr)
++			return -EEXIST;
++		if (e->hook.live && e->orig == orig)
++			owner = &e->hook;
++		if (!e->published && !s)
++			s = e;
++	}
++	if (!s)
++		return -ENOSPC;
++	s->tab = tab;
++	s->nr = nr;
++	s->orig = orig;
++	s->fn = (droid_lkm_syscall_fn)fn;
++	s->owner = owner ? owner : &s->hook;
++	snprintf(s->name, sizeof(s->name), "syscall%s_%d",
++		 tab == droid_lkm_compat_sys_call_table ? "32" : "64", nr);
++	/* Publish all fallback data before the first call can be redirected. */
++	if (orig_out)
++		*orig_out = orig;
++	s->used = true;
++	smp_store_release(&s->published, true);
++	ret = owner ? 0 : ds_hook_install_kprobe_at(&s->hook, orig,
++		(unsigned long)droid_lkm_entry_wrappers[s - droid_lkm_entries],
++		s->name);
++	if (ret) {
++		WRITE_ONCE(s->used, false);
++		if (orig_out)
++			*orig_out = 0;
++	}
++	return ret;
++}
++
++static void droid_lkm_entry_unpatch(unsigned long *tab, int nr)
++{
++	struct ds_hook *owner = NULL;
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(droid_lkm_entries); i++) {
++		struct droid_lkm_entry_save *s = &droid_lkm_entries[i];
++
++		if (s->used && s->tab == tab && s->nr == nr) {
++			WRITE_ONCE(s->used, false);
++			owner = s->owner;
++			break;
++		}
++	}
++	if (!owner)
++		return;
++	for (i = 0; i < ARRAY_SIZE(droid_lkm_entries); i++)
++		if (droid_lkm_entries[i].used && droid_lkm_entries[i].owner == owner)
++			return;
++	if (owner->live)
++		(void)ds_hook_remove(owner);
++}
++
+ static int droid_lkm_slot_patch(unsigned long *tab, int nr, unsigned long fn,
+ 				unsigned long *orig_out)
+ {
+-	int i;
++	unsigned long orig;
++	int i, ret;
++
++	if (droid_lkm_syscall_entry)
++		return droid_lkm_entry_patch(tab, nr, fn, orig_out);
+ 
+ 	if (!tab || nr < 0)
+ 		return -EINVAL;
+@@ -292,20 +435,31 @@ static int droid_lkm_slot_patch(unsigned long *tab, int nr, unsigned long fn,
+ 		    droid_lkm_slot_saves[i].nr == nr)
+ 			return -EEXIST;
+ 
++	orig = tab[nr];
++	if (orig_out)
++		WRITE_ONCE(*orig_out, orig);
++	ret = droid_lkm_patch_write(&tab[nr], fn);
++	if (ret) {
++		if (orig_out)
++			WRITE_ONCE(*orig_out, 0);
++		return ret;
++	}
+ 	droid_lkm_slot_saves[droid_lkm_slot_save_cnt].tab = tab;
+ 	droid_lkm_slot_saves[droid_lkm_slot_save_cnt].nr = nr;
+-	droid_lkm_slot_saves[droid_lkm_slot_save_cnt].orig = tab[nr];
+-	if (orig_out)
+-		*orig_out = tab[nr];
++	droid_lkm_slot_saves[droid_lkm_slot_save_cnt].orig = orig;
+ 	droid_lkm_slot_save_cnt++;
+ 
+-	return droid_lkm_patch_write(&tab[nr], fn);
++	return 0;
+ }
+ 
+ static void droid_lkm_slot_unpatch(unsigned long *tab, int nr)
+ {
+ 	int i;
+ 
++	if (droid_lkm_syscall_entry) {
++		droid_lkm_entry_unpatch(tab, nr);
++		return;
++	}
+ 	if (!tab)
+ 		return;
+ 	for (i = 0; i < droid_lkm_slot_save_cnt; i++) {
+@@ -325,7 +479,7 @@ static int droid_lkm_ipc_attach(unsigned long *tab, int nr, unsigned long fn,
+ 	char sym[64] = "?";
+ 	unsigned long cur = 0, was;
+ 
+-	if (!tab || sc_safe_read(&cur, &tab[nr], sizeof(cur))) {
++	if (!tab || copy_from_kernel_nofault(&cur, &tab[nr], sizeof(cur))) {
+ 		droid_lkm_warn("cannot read %s slot %d\n", name, nr);
+ 		return -EIO;
+ 	}
+@@ -397,7 +551,7 @@ static void droid_lkm_slot_patch_ipc_compat(void)
+ 
+ static int droid_lkm_slot_patch_ipc(void)
+ {
+-	int patched = 0, skipped = 0, i;
++	int patched = 0, skipped = 0, failed = 0, i;
+ 
+ 	if (droid_lkm_skip_sysvipc) {
+ 		droid_lkm_info("skip_sysvipc=1, leave kernel entries alone\n");
+@@ -414,8 +568,10 @@ static int droid_lkm_slot_patch_ipc(void)
+ 			continue;
+ 		}
+ 		if (droid_lkm_ipc_attach(droid_lkm_sys_call_table, s->nr,
+-					 (unsigned long)s->fn, s->orig, s->name))
++					 (unsigned long)s->fn, s->orig, s->name)) {
++			failed++;
+ 			continue;
++		}
+ 		droid_lkm_ipc_patched[i] = true;
+ 		patched++;
+ 	}
+@@ -424,12 +580,23 @@ static int droid_lkm_slot_patch_ipc(void)
+ 		patched, ARRAY_SIZE(droid_lkm_ipc_slots), skipped);
+ 
+ 	droid_lkm_slot_patch_ipc_compat();
++	if (droid_lkm_syscall_entry && droid_lkm_compat_sys_call_table) {
++		for (i = 0; i < ARRAY_SIZE(droid_lkm_ipc_slots); i++) {
++			const struct droid_lkm_ipc_slot *s = &droid_lkm_ipc_slots[i];
++
++			if (s->nr32 && s->fn32 && !droid_lkm_ipc_row_skipped(s) &&
++			    !droid_lkm_ipc32_patched[i])
++				failed++;
++		}
++	}
+ 
+ 	/*
+ 	 * a kernel that owns both families leaves nothing to take over, which is a
+ 	 * complete answer and not a failed install: only a module that owns rows and
+ 	 * cannot attach any of them has to refuse the load
+ 	 */
++	if (failed)
++		return -EOPNOTSUPP;
+ 	if (!patched && !skipped)
+ 		return -ENODATA;
+ 	return 0;
+@@ -651,6 +818,11 @@ static int droid_lkm_nsproxy_release_hooks_install(void)
+ {
+ 	int ret;
+ 
++	/* Publish originals before the kprobe route becomes reachable. */
++	droid_lkm_switch_orig = (void *)droid_lkm_sym("switch_task_namespaces");
++	droid_lkm_exit_ns_orig = (void *)droid_lkm_sym("exit_task_namespaces");
++	droid_lkm_do_exit_orig = (void *)droid_lkm_sym("do_exit");
++	droid_lkm_free_nsproxy_orig = (void *)droid_lkm_sym("free_nsproxy");
+ 	ret = ds_hook_install(&droid_lkm_switch_hook, "switch_task_namespaces",
+ 			      "droid_lkm_switch_wrap");
+ 	if (ret)
+@@ -1064,6 +1236,7 @@ static int droid_lkm_nsproxy_hook_install(void)
+ {
+ 	int ret;
+ 
++	droid_lkm_cnn_orig = (void *)droid_lkm_sym("create_new_namespaces");
+ 	droid_lkm_check_unshare_flags_fn =
+ 		(int (*)(unsigned long))droid_lkm_sym("check_unshare_flags");
+ 	if (droid_lkm_check_unshare_flags_fn &&
+@@ -1290,7 +1463,10 @@ static int droid_lkm_clone_slot_install(void)
+ 
+ static int droid_lkm_copy_namespaces_hook_install(void)
+ {
+-	int ret = ds_hook_install_critical(&droid_lkm_cn_hook,
++	int ret;
++
++	droid_lkm_cn_orig = (void *)droid_lkm_sym("copy_namespaces");
++	ret = ds_hook_install_critical(&droid_lkm_cn_hook,
+ 					   "copy_namespaces",
+ 					   "droid_lkm_cn_wrap");
+ 
+@@ -1337,7 +1513,7 @@ int droid_lkm_slot_init(void)
+ 	 */
+ 	strscpy(droid_lkm_sc_cfg.key, "droid_lkm", sizeof(droid_lkm_sc_cfg.key));
+ 
+-	ret = sc_init(&droid_lkm_sc_cfg);
++	ret = droid_lkm_syscall_entry ? 0 : sc_init(&droid_lkm_sc_cfg);
+ 	if (ret) {
+ 		droid_lkm_err("sc_init failed: %d\n", ret);
+ 		return ret;
+@@ -1361,8 +1537,10 @@ int droid_lkm_slot_init(void)
+ 	}
+ 
+ 	ret = droid_lkm_slot_patch_ipc();
+-	if (ret)
++	if (ret) {
+ 		droid_lkm_warn("sysvipc entries not wired: %d\n", ret);
++		goto err_sc;
++	}
+ 
+ 	/*
+ 	 * the nsproxy hooks are not tied to the text patch path: when the kernel
+@@ -1371,20 +1549,28 @@ int droid_lkm_slot_init(void)
+ 	 */
+ 	if (!droid_lkm_text_patch_ready())
+ 		droid_lkm_info("text patch path unavailable, function hooks take the kprobe route\n");
+-	droid_lkm_nsproxy_hook_install();
+-	droid_lkm_copy_namespaces_hook_install();
++	ret = droid_lkm_nsproxy_hook_install();
++	if (ret)
++		goto err_sc;
++	ret = droid_lkm_copy_namespaces_hook_install();
++	if (ret)
++		goto err_sc;
+ 	if (droid_lkm_nsproxy_release_hooks_install()) {
+ 		droid_lkm_err("nsproxy release hooks unavailable, refusing load\n");
+-		return -ENODATA;
++		ret = -ENODATA;
++		goto err_sc;
+ 	}
+-	droid_lkm_clone_slot_install();
++	ret = droid_lkm_clone_slot_install();
++	if (ret)
++		goto err_sc;
+ 
+-	droid_lkm_info("syscall slots patched: unshare=%d reboot=%d\n", __NR_unshare,
+-		__NR_reboot);
++	droid_lkm_info("syscalls wired through %s: unshare=%d reboot=%d\n",
++		droid_lkm_syscall_entry ? "entry kprobes" : "table slots",
++		__NR_unshare, __NR_reboot);
+ 	return 0;
+ 
+ err_sc:
+-	sc_exit();
++	droid_lkm_slot_exit();
+ 	return ret;
+ }
+ 
+@@ -1392,6 +1578,20 @@ void droid_lkm_slot_exit(void)
+ {
+ 	int i;
+ 
++	/* Stop all dispatchers before withdrawing their backing namespace hooks. */
++	if (droid_lkm_syscall_entry) {
++		for (i = 0; i < ARRAY_SIZE(droid_lkm_entries); i++)
++			if (droid_lkm_entries[i].hook.live)
++				(void)ds_hook_remove(&droid_lkm_entries[i].hook);
++	}
++	if (droid_lkm_do_exit_hook.live)
++		(void)ds_hook_remove(&droid_lkm_do_exit_hook);
++	if (droid_lkm_free_nsproxy_hook.live)
++		(void)ds_hook_remove(&droid_lkm_free_nsproxy_hook);
++	if (droid_lkm_exit_ns_hook.live)
++		(void)ds_hook_remove(&droid_lkm_exit_ns_hook);
++	if (droid_lkm_switch_hook.live)
++		(void)ds_hook_remove(&droid_lkm_switch_hook);
+ 	if (droid_lkm_cnn_hooked) {
+ 		ds_hook_remove(&droid_lkm_cnn_hook);
+ 		droid_lkm_cnn_hooked = false;
+@@ -1431,7 +1631,8 @@ void droid_lkm_slot_exit(void)
+ 		droid_lkm_slot_unpatch(droid_lkm_sys_call_table, __NR_unshare);
+ 		droid_lkm_orig_unshare = NULL;
+ 	}
+-	sc_exit();
++	if (!droid_lkm_syscall_entry)
++		sc_exit();
+ }
+ 
+ bool droid_lkm_slot_ready(void)

@@ -1,0 +1,6 @@
+id=xring_o1_droidspaces
+name=玄戒O1 Droidspaces支持
+version=v1.1.0
+versionCode=110
+author=@ayyy7128
+description=仅校验两条指定Android 17 6.18.21完整内核串，不限机型；刷入即加载PID/IPC、IPv6 NAT、devtmpfs及macvlan，保留开机自启

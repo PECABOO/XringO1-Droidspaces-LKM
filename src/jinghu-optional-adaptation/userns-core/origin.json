@@ -1,0 +1,13 @@
+{
+  "sources": {
+    "Droidspaces-LKM/src/userns/names.h": "63ef608c7a9ce680361589292fdf1b4ef7a6b28d32171391e2a666f14cf557f9",
+    "Droidspaces-LKM/src/userns/test.h": "277d1be5dde0704c8b919a98a20ec7ccfad4d57f2b6b35bc5798202a7858af39",
+    "Droidspaces-LKM/src/userns/main.c": "460eba7c19d07f18fbf1a509781ab913dd26b27eb64420ac1373e824dd9dc880",
+    "Droidspaces-LKM/src/userns/user_namespace.c": "cc94d3423fc2d51b035a4f2ac326bf21a9c452de3845c3554a9eedaf1c3ac5e9",
+    "Droidspaces-LKM/src/userns/credentials.c": "b7c899dade6524695c180a5316be7fb111f352c97503024eddea2aada7dd2ff4",
+    "Droidspaces-LKM/src/userns/utsname.c": "3771cf612663ac8c808183c6224a04cca6ca5ca7bf8ce4bb6c20a4a386f8e148",
+    "<kernel-src>/kernel/ucount.c": "302c1516b3b050362c244899afd4623127aa0279ecc9f23acc6ab0c2697aef38"
+  },
+  "scope": "VM-only isolated objects; no task attachment, no hooks, private ucounts hash table; not sandbox support",
+  "namespaceTree": "Private test objects are deliberately absent from the host namespace tree"
+}

@@ -1,0 +1,12 @@
+{
+  "source": "<kernel-src>/drivers/net/macvlan.c",
+  "source_sha256": "b731d6cd5a5e752961c29344660d8171dd427aceaf777648816c83580b125aff",
+  "prepared_kernel_release": "6.18.21-android17-5-g1d099fcb35e0-abogki538445360-4k",
+  "changes": [
+    "Exact two-release init gate",
+    "External module description/version",
+    "Resolve seven native unexported functions; populate three callbacks before registration",
+    "Ops tables become read-only after init; original packet processing logic unchanged"
+  ],
+  "output_sha256": "88b073c4139416618ec8763bc61a9d4a87730cef4693b94c0faf85a7e06ff3e4"
+}

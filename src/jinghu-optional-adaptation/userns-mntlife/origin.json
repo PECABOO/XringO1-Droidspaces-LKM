@@ -1,0 +1,28 @@
+{
+  "native_source": "fs/fs_context.c",
+  "source_sha256": "f13672882b8443d1d929192706a43975081e2b07848cc2605faf4efb0b2f590d",
+  "functions": [
+    "alloc_fs_context",
+    "fs_context_for_mount",
+    "fs_context_for_reconfigure",
+    "fs_context_for_submount",
+    "vfs_dup_fs_context",
+    "put_fs_context",
+    "put_fc_log"
+  ],
+  "vm_only": true,
+  "child_blocked_syscalls": [
+    "mount",
+    "umount2",
+    "fsopen",
+    "fsconfig",
+    "fsmount",
+    "fspick",
+    "open_tree",
+    "move_mount",
+    "mount_setattr",
+    "pivot_root",
+    "chroot"
+  ],
+  "guard": "Child user namespaces may create only the non-mountable private fixture context."
+}

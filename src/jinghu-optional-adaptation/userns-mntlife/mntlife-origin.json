@@ -1,0 +1,22 @@
+{
+  "native_source": "fs/namespace.c",
+  "source_sha256": "4bb1584039cd2d2f035eacbb57363a2b9ccf10645c11a303705b0f23fbb7dc81",
+  "uapi_source": "include/uapi/linux/mount.h",
+  "uapi_sha256": "f6f1eb9bda10f9b6cf642d8b5f47a286122f4aac13c0f35703d49aa99c4a7d95",
+  "functions": [
+    "mnt_ns_release_rcu",
+    "mnt_ns_tree_remove",
+    "mnt_ns_release",
+    "inc_mnt_namespaces",
+    "dec_mnt_namespaces",
+    "free_mnt_ns",
+    "alloc_mnt_ns"
+  ],
+  "vm_only": true,
+  "transformations": [
+    "prefix private functions",
+    "expose allocation/free/passive release to fixture",
+    "count successful allocations and final object frees"
+  ],
+  "restriction": "Unpublished empty namespaces only. Active put enters native free only after last reference. No copy_mnt_ns/namespace_unlock/statmount/listmount hooks and no real child mounts."
+}

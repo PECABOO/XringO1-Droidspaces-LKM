@@ -2,21 +2,39 @@
 dist/
 .work/
 *.ko
+*.ko.unsigned
 *.o
+*.o.d
+*.o.ur-safe
+*.a
 *.zip
 *.cmd
 *.mod
-*.mod.c
+*.mod.*
+.tmp_versions/
 Module.symvers
 modules.order
+__pycache__/
+*.pyc
 .cache/
 build/
+build-verify/
 bin/ds-preflight
 bin/ds-preflight-host
 # The patterns above are anchored to the repository root; the packer stages the
 # same prebuilt binaries one level down, where they must stay untracked too.
 **/bin/ds-preflight
 **/bin/ds-preflight-host
+
+# Source tree build outputs & prebuilt dependencies
+src/droid_lkm/out/
+src/droid_lkm/.sdk/tools/replace-ollvm-sym
+src/droid_lkm/webui/node_modules/
+src/droid_lkm/webui/dist*/
+src/jinghu-adaptation/artifacts/
+src/jinghu-optional-adaptation/artifacts/
+src/jinghu-optional-adaptation/vm/experiments/
+antibrick/ds-preflight/build/
 
 # Editor / OS noise
 *.swp

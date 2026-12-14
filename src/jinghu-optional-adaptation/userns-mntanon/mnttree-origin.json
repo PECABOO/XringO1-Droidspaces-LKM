@@ -1,0 +1,49 @@
+{
+  "native_source_sha256": {
+    "fs/namespace.c": "4bb1584039cd2d2f035eacbb57363a2b9ccf10645c11a303705b0f23fbb7dc81",
+    "fs/mount.h": "c45e79dcb34613fdd92dbf19ed73a25379d65a1bdb137c9b489faffb025f2cdc",
+    "fs/pnode.h": "c86e42ce80a541155a66f5841695c6f4c2426fdd6b5d586d116b2640864d8051",
+    "kernel/nsproxy.c": "bca82935bade97ccd9413aa357ad720f1e6431babbb7f3570b7b5e5baf950972"
+  },
+  "functions": [
+    "mnt_ns_release_rcu",
+    "mnt_ns_tree_remove",
+    "mnt_ns_release",
+    "lookup_mnt_ns",
+    "namespace_unlock",
+    "mnt_add_to_ns",
+    "next_mnt",
+    "skip_mnt_tree",
+    "lock_mnt_tree",
+    "inc_mnt_namespaces",
+    "dec_mnt_namespaces",
+    "free_mnt_ns",
+    "alloc_mnt_ns",
+    "copy_mnt_ns",
+    "put_mnt_ns"
+  ],
+  "vm_only": true,
+  "task_installation": false,
+  "syscall_gates_retained": true,
+  "shared_host_state": [
+    "namespace_sem",
+    "unmounted",
+    "ex_mountpoints",
+    "emptied_ns",
+    "notify_list",
+    "mount_lock"
+  ],
+  "transformations": [
+    "private function prefixes and fixture counters",
+    "fixture-specific namespace ops reject setns and release via native USER_NS-aware put",
+    "explicit post-copy failure injection before tree publication",
+    "native statmount/listmount syscall bodies and complete passive cleanup compiled with USER_NS",
+    "entire native query implementation rebuilt because native helpers are inlined; current/ID/FD selectors retained"
+  ],
+  "not_covered": [
+    "task/nsproxy installation",
+    "native allocation failure inside copy_tree",
+    "anonymous detach/attach/fsmount ownership",
+    "superblock/VFS identity conversions"
+  ]
+}

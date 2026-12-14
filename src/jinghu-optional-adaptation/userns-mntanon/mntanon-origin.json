@@ -1,0 +1,12 @@
+{
+  "native_source": "fs/namespace.c",
+  "native_source_sha256": "4bb1584039cd2d2f035eacbb57363a2b9ccf10645c11a303705b0f23fbb7dc81",
+  "exact_functions": {
+    "get_detached_copy": "static struct mnt_namespace *get_detached_copy(const struct path *, bool)",
+    "open_detached_copy": "static struct file *open_detached_copy(struct path *, bool)",
+    "dissolve_on_fput": "void dissolve_on_fput(struct vfsmount *)"
+  },
+  "device_btf_note": "The two detached-copy helpers are static and absent from device BTF. The candidate compiles the exact matching prepared-tree source snapshot. dissolve_on_fput has a device BTF prototype audit.",
+  "vm_only": true,
+  "fd_semantics": "FMODE_NEED_UNMOUNT dispatches candidate anonymous namespace ops through the native dissolve body compiled into the fixture. Topology teardown uses shared HOST namespace_sem, mount_lock, emptied_ns, ex_mountpoints and unmounted state."
+}

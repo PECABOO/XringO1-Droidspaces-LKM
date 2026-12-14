@@ -283,6 +283,8 @@ rstat 防护是**拦截而非根治**——底层生命周期竞争仍需上游�
   （载荷内无任何构建机路径），固定 ZIP 时间戳 → 字节可复现；
   `.ko` 一律不进 git，随 Release 发布并以 `kernel/SHA256SUMS` + 安装器/加载器内的
   SHA-256 常量逐字节校验（安装时与每次加载前各一次）。
+- **从源码构建**：完整离线编译命令与 ABI / kCFI / BTF / 零路径泄漏验证步骤详见
+  **[`docs/BUILD-FROM-SOURCE.md`](docs/BUILD-FROM-SOURCE.md)**。
 
 ---
 
@@ -293,6 +295,8 @@ rstat 防护是**拦截而非根治**——底层生命周期竞争仍需上游�
 .
 ├── README.md                     # 本文件（先中文后英文）
 ├── LICENSE                       # GPL-2.0
+├── LICENSES.md                   # 分目录许可证与上游归属矩阵
+├── SOURCE-PROVENANCE.md          # 上游基线至 v1.2.6 源码树溯源脉络
 ├── patches/                      # 上游回馈补丁（-p1 -F0 零 fuzz，0004 → 0005 → 0006 可链式应用）
 │   ├── 0001-port618-droid-lkm-mutex.patch
 │   ├── 0002-userns-exit-guard-and-ipc-task-assert.patch
@@ -300,6 +304,13 @@ rstat 防护是**拦截而非根治**——底层生命周期竞争仍需上游�
 │   ├── 0004-port618-typeid-aware-16b-adrp-stub.patch
 │   ├── 0005-userns-rstat-null-guard.patch
 │   └── 0006-userns-pidfd-get-user-namespace.patch
+├── src/                          # 完整开源内核模块源码与可复现构建脚本（GPL-2.0）
+│   ├── Droidspaces-LKM/          # 增强档 droidspaces_ns.ko 完整源码（含 0001–0006 与选择性 DS_KCFI_OPT_OUT）
+│   ├── droid_lkm/                # 稳定档 droid_lkm.ko 完整源码（含 deps/ 与 .sdk/）
+│   ├── jinghu-adaptation/        # 6.18.21 build-flags.h 与命名空间/入口探针测试
+│   ├── jinghu-optional-adaptation/ # 伴随模块源码（devtmpfs / ipv6-nat / macvlan / xt_addrtype）与 QEMU 夹具
+│   ├── build-inputs/             # g1d099 参考 .config / Module.symvers / 导入符号表
+│   └── tools/                    # build-userns-618.sh / build-stable-618.sh（内置 -ffile-prefix-map）
 ├── antibrick/                    # 防砖模块工程（纯源码与脚本，无预编译二进制）
 │   ├── ds-preflight/             # 8 道预检闸门 C 源码 / Makefile / 测试（test-preflight.sh: 80 passed / 0 failed）
 │   ├── modules/stable/           # 稳定档 stable-nouserns-v1.2.6 模块脚本 + bin/（ds-guard、ds-fix-container-systemd；无 action.sh，开机自动加载）
@@ -309,10 +320,22 @@ rstat 防护是**拦截而非根治**——底层生命周期竞争仍需上游�
 │   ├── test-antibrick.sh         # 单测套件（v1.2.6 + stable-nouserns-v1.2.6 实测口径）：① fresh clone 离线自包含 227 passed / 12 skipped / 0 failed；② 外部 LKM 源码树在场、无 dist/ 产物 247 passed / 9 skipped / 0 failed；③ 全量模式（dist/ 产物 + 预编译 .ko + 外部源码树齐全）284 passed / 0 skipped / 0 failed。SKIP＝该环境项不在场，不计 FAIL、不影响退出码
 │   └── tools/                    # audit-kcfi.py、ds-exec-directory-fix.sh
 └── docs/
+    ├── BUILD-FROM-SOURCE.md      # 从源码构建与 ABI / kCFI / BTF 验证指南
     ├── README-v1.2.6.md          # v1.2.6 升级说明与真机验证记录
     ├── README-v1.2.5.md          # v1.2.5 历史封版说明
     └── CHANGELOG.md              # v1.2.0 → v1.2.6 完整演进记录
 ```
+
+### 完整开源源码树（`src/`）
+
+本仓库现已补充完整内核模块源码与构建脚本（全部遵循 `GPL-2.0`，详见 [`LICENSES.md`](LICENSES.md) 与 [`SOURCE-PROVENANCE.md`](SOURCE-PROVENANCE.md)）：
+
+- `src/Droidspaces-LKM/`：`droidspaces_ns.ko` 增强档完整源码（基于 `Shikochin/Droidspaces-LKM@8c14b35c` 与 `@ayyy7128` 6.18.21 移植，已整合 `patches/0001`–`0006` 及 4 处选择性 `DS_KCFI_OPT_OUT` 注解）；
+- `src/droid_lkm/`：`droid_lkm.ko` 稳定档完整源码（基于 `Dere3046/_patchHarmony@7af2f616` 与 `@ayyy7128` 6.18.21 移植，含 `deps/` 与 `.sdk/`）；
+- `src/jinghu-adaptation/` 与 `src/jinghu-optional-adaptation/`：6.18.21 `build-flags.h`、伴随模块源码（`ds_devtmpfs`、`ds_ip6table_nat`、`ds_macvlan`、`ds_xt_addrtype`）及 QEMU 分阶段测试夹具；
+- `src/build-inputs/` & `src/tools/`：`g1d099` 参考配置/`Module.symvers`/导入表，以及内置 `-ffile-prefix-map` 的通用构建脚本 `build-userns-618.sh` 与 `build-stable-618.sh`（0 宿主机路径泄漏）。
+
+详细编译与 ABI/kCFI/BTF 验证步骤请见 **[`docs/BUILD-FROM-SOURCE.md`](docs/BUILD-FROM-SOURCE.md)**。
 
 ---
 
@@ -389,7 +412,7 @@ rstat 防护是**拦截而非根治**——底层生命周期竞争仍需上游�
 <a id="11-许可证"></a>
 ## 11. 许可证
 
-本项目以 **GPL-2.0** 发布（与 Linux 内核模块协议一致），详见 [`LICENSE`](LICENSE)（其第 11、12 条的「NO WARRANTY / LIMITATION OF LIABILITY」条款同样完全适用）。
+本项目以 **GPL-2.0** 发布（与 Linux 内核模块协议一致），详见 [`LICENSE`](LICENSE)、[`LICENSES.md`](LICENSES.md) 与 [`SOURCE-PROVENANCE.md`](SOURCE-PROVENANCE.md)（`LICENSE` 第 11、12 条的「NO WARRANTY / LIMITATION OF LIABILITY」条款同样完全适用）。
 
 ---
 
@@ -720,6 +743,8 @@ DWARF/`__FILE__` remapped to `/ds-v35-build`), and the formal packages are byte-
   `.ko` files never enter git; they ship via the Release and are byte-verified through
   `kernel/SHA256SUMS` plus the SHA-256 constants in the installer / loader — once at
   install time and again before every load.
+- **Build from source**: see **[`docs/BUILD-FROM-SOURCE.md`](docs/BUILD-FROM-SOURCE.md)** for
+  full reproducible build commands and ABI / kCFI / BTF / zero-path-leak verification steps.
 
 ---
 
@@ -730,6 +755,8 @@ DWARF/`__FILE__` remapped to `/ds-v35-build`), and the formal packages are byte-
 .
 ├── README.md                     # this file (Chinese first, then English)
 ├── LICENSE                       # GPL-2.0
+├── LICENSES.md                   # per-directory license & upstream attribution matrix
+├── SOURCE-PROVENANCE.md          # upstream-to-v1.2.6 source provenance & lineage
 ├── patches/                      # upstream-feedback patches (-p1 -F0, zero fuzz; 0004 → 0005 → 0006 chainable)
 │   ├── 0001-port618-droid-lkm-mutex.patch
 │   ├── 0002-userns-exit-guard-and-ipc-task-assert.patch
@@ -737,6 +764,13 @@ DWARF/`__FILE__` remapped to `/ds-v35-build`), and the formal packages are byte-
 │   ├── 0004-port618-typeid-aware-16b-adrp-stub.patch
 │   ├── 0005-userns-rstat-null-guard.patch
 │   └── 0006-userns-pidfd-get-user-namespace.patch
+├── src/                          # full open-source kernel module tree & reproducible builders (GPL-2.0)
+│   ├── Droidspaces-LKM/          # enhanced droidspaces_ns.ko source (0001–0006 + selective DS_KCFI_OPT_OUT)
+│   ├── droid_lkm/                # stable droid_lkm.ko source (with vendored deps/ & .sdk/)
+│   ├── jinghu-adaptation/        # GKI 6.18.21 build-flags.h & namespace/entry-probe tests
+│   ├── jinghu-optional-adaptation/ # companion modules (devtmpfs, ipv6-nat, macvlan, xt_addrtype) & QEMU fixtures
+│   ├── build-inputs/             # g1d099 reference .config, Module.symvers & import list
+│   └── tools/                    # build-userns-618.sh & build-stable-618.sh (-ffile-prefix-map enabled)
 ├── antibrick/                    # antibrick module project (sources & scripts only, no prebuilt binaries)
 │   ├── ds-preflight/             # 8-gate preflight C sources / Makefile / tests (test-preflight.sh: 80 passed / 0 failed)
 │   ├── modules/stable/           # stable-tier stable-nouserns-v1.2.6 module scripts + bin/ (ds-guard, ds-fix-container-systemd; no action.sh, auto-loads at boot)
@@ -746,10 +780,22 @@ DWARF/`__FILE__` remapped to `/ds-v35-build`), and the formal packages are byte-
 │   ├── test-antibrick.sh         # unit-test suite (v1.2.6 + stable-nouserns-v1.2.6 counts): (1) fresh offline clone = 227 passed / 12 skipped / 0 failed; (2) external LKM source tree present, no dist/ artifacts = 247 passed / 9 skipped / 0 failed; (3) full mode (dist/ artifacts + prebuilt .ko + external tree) = 284 passed / 0 skipped / 0 failed. SKIP = absent environment item; never a FAIL and never changes exit code
 │   └── tools/                    # audit-kcfi.py, ds-exec-directory-fix.sh
 └── docs/
+    ├── BUILD-FROM-SOURCE.md      # full build & ABI / kCFI / BTF verification guide
     ├── README-v1.2.6.md          # v1.2.6 release notes & on-device verification
     ├── README-v1.2.5.md          # v1.2.5 historical release notes
     └── CHANGELOG.md              # full v1.2.0 → v1.2.6 evolution log
 ```
+
+### Open-Source LKM Tree (`src/`)
+
+This repository now ships the complete kernel-module source tree and reproducible out-of-tree build scripts (`GPL-2.0`; see [`LICENSES.md`](LICENSES.md) and [`SOURCE-PROVENANCE.md`](SOURCE-PROVENANCE.md)):
+
+- `src/Droidspaces-LKM/`: full `droidspaces_ns.ko` source (`Shikochin/Droidspaces-LKM@8c14b35c` + `@ayyy7128` 6.18.21 port + `patches/0001`–`0006` + 4-TU selective `DS_KCFI_OPT_OUT`);
+- `src/droid_lkm/`: full `droid_lkm.ko` source (`Dere3046/_patchHarmony@7af2f616` + `@ayyy7128` 6.18.21 port, including vendored `deps/` and `.sdk/`);
+- `src/jinghu-adaptation/` & `src/jinghu-optional-adaptation/`: GKI 6.18.21 `build-flags.h`, companion modules (`ds_devtmpfs`, `ds_ip6table_nat`, `ds_macvlan`, `ds_xt_addrtype`), and staged QEMU VM test fixtures;
+- `src/build-inputs/` & `src/tools/`: `g1d099` reference `.config`/`Module.symvers`/import list, plus generalized `-ffile-prefix-map` builders (`build-userns-618.sh`, `build-stable-618.sh`) producing zero host path leaks.
+
+See **[`docs/BUILD-FROM-SOURCE.md`](docs/BUILD-FROM-SOURCE.md)** for full build and ABI/kCFI/BTF verification steps.
 
 ---
 
@@ -827,4 +873,4 @@ and antibrick experience.
 <a id="11-license"></a>
 ## 11. License
 
-Released under **GPL-2.0** (consistent with the Linux kernel module licensing), see [`LICENSE`](LICENSE) (whose "NO WARRANTY" and "LIMITATION OF LIABILITY" clauses apply in full alongside Section 10 above).
+Released under **GPL-2.0** (consistent with the Linux kernel module licensing), see [`LICENSE`](LICENSE), [`LICENSES.md`](LICENSES.md), and [`SOURCE-PROVENANCE.md`](SOURCE-PROVENANCE.md) (whose "NO WARRANTY" and "LIMITATION OF LIABILITY" clauses in `LICENSE` apply in full alongside Section 10 above).

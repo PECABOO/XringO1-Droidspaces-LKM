@@ -1,0 +1,1 @@
+sandbox:x:2000:2000:USER_NS probe:/tmp:/bin/sh

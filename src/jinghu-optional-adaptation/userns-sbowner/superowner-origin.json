@@ -1,0 +1,17 @@
+{
+  "source_sha256": {
+    "fs/super.c": "ea55f4b95e99cb9a6333a16294558ee2b39d83e446b20746320044406c6e90e1",
+    "fs/namespace.c": "4bb1584039cd2d2f035eacbb57363a2b9ccf10645c11a303705b0f23fbb7dc81",
+    "fs/fsopen.c": "1fb806656fa3e1c20b6a057501f185dbc15cd1fb6fbdf42d465556f86ef845d8"
+  },
+  "functions": [
+    "destroy_super_work",
+    "destroy_unused_super",
+    "alloc_super",
+    "attr_flags_to_mnt_flags",
+    "warn_mandlock",
+    "fsmount"
+  ],
+  "scope": "VM-only tmpfs fs_context creation and detached fsmount; only tmpfs SET_STRING size/mode and CREATE are allowed from child userns; mount/umount/open_tree/move_mount/pivot/chroot stay denied.",
+  "native_owner_rules": "s_user_ns is obtained with USER_NS-aware module get_user_ns before security_sb_alloc; child-owned superblocks preserve NODEV and release via USER_NS-aware put_user_ns in delayed destroy work."
+}

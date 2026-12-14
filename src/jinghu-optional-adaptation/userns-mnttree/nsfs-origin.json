@@ -1,0 +1,10 @@
+{
+  "native_source": "fs/proc/namespaces.c",
+  "source_sha256": "72168761206b13f4cea486f842e4f968dd2d849b11b4b1b3356b7d5dbd880b83",
+  "open_tree_attr_number": 467,
+  "vm_only": true,
+  "guard": "Child mounts, other namespaces and setns remain unsupported.",
+  "initial_namespace": "Publish operations only after pinning; keep reference count unchanged.",
+  "setns": "USER_NS operations.install always returns EOPNOTSUPP, including initial-namespace callers.",
+  "namespace_ids": "USER_NS tree publication is pending; USER_NS NS_GET_ID is explicitly unsupported."
+}

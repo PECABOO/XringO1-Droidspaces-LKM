@@ -1,0 +1,87 @@
+# Source Provenance & Lineage / 源码溯源与演进脉络
+
+This document maps the exact lineage from upstream repositories through `@ayyy7128`'s XRING O1 / Android 17 GKI `6.18.21` port to PECABOO's antibrick, kCFI, `rstat`, and `pidfd` fixes in `src/`.
+
+---
+
+## 1. Lineage Overview
+
+```text
+Upstream Baselines
+ ├── Shikochin/Droidspaces-LKM @ 8c14b35ce353bf1ddab56150733854e3eb440d68
+ │     │
+ │     ▼ (@ayyy7128 XRING O1 GKI 6.18.21 port: src/port618/ + 6.18 userns/mount/ucounts)
+ │   v35 USER_NS Baseline (45 modified files + 5 new files)
+ │     │
+ │     ├──► patches/0001 (ds_droid_lkm_resident mutual exclusion in port618/main.c)
+ │     ├──► patches/0002 (live_namespaces slab guard + ipc-task WARN_ON_ONCE)
+ │     ├──► v1.2.3-exp DS_KCFI_OPT_OUT (4 TUs + src/jinghu-adaptation/build-flags.h)
+ │     ├──► patches/0004 (kCFI typeid-aware 16-byte adrp stub in port618/hooks.c)
+ │     ├──► patches/0005 (css_rstat_flush / css_rstat_updated NULL guards + free_cgroup_ns order)
+ │     └──► patches/0006 (PIDFD_GET_USER_NAMESPACE + get_user_ns NULL guard in port618/pidfd.c)
+ │           │
+ │           ▼
+ │   src/Droidspaces-LKM/  (Unified v1.2.6 Source Tree)
+ │
+ └── Dere3046/_patchHarmony @ 7af2f616a90ba87adfd5214632bcbe8017eab5a2
+       │
+       ▼ (@ayyy7128 XRING O1 GKI 6.18.21 port: syscall_entry=1 kprobe dispatch, SCS thread_info)
+     src/droid_lkm/ + src/jinghu-adaptation/ + src/jinghu-optional-adaptation/
+       ├──► patches/0003 (load-all-manual.sh ksud + hash update + device-agnostic kernel gate)
+       └──► -ffile-prefix-map hardening in Makefile & src/tools/build-stable-618.sh
+```
+
+---
+
+## 2. Detailed Component Provenance
+
+### 2.1 `src/Droidspaces-LKM/` (`droidspaces_ns.ko`)
+
+1. **Upstream Base**: `Shikochin/Droidspaces-LKM` commit `8c14b35ce353bf1ddab56150733854e3eb440d68` (plus `vendor/kallrecon` from `Dere3046/KallRecon@b258fb67`).
+2. **`@ayyy7128` GKI `6.18.21` Port**:
+   - Ported 6.12 hooks and namespace/VFS/mount/FUSE layers to Android 17 GKI `6.18.21` (`src/port618/` and `src/userns/*-618.c`, including `src/port618/pid-ref-trace.h`, `src/userns/compat/linux/user_namespace_618.h`, `src/userns/live-mount-618.c`, `src/userns/live-ucounts-618.c`, and `src/userns/syscall-original.S`).
+3. **Selective kCFI Opt-Out (`v1.2.3-exp`, paired with `src/jinghu-adaptation/build-flags.h`)**:
+   - Stock XRING O1 `g284` enforces `CONFIG_CFI=y` (non-permissive). Global disabling of `-fsanitize=kcfi` would break kernel-to-module indirect calls (missing 4-byte kCFI typeid preambles).
+   - Instead, `src/jinghu-adaptation/build-flags.h` defines `DS_KCFI_OPT_OUT` (`__attribute__((__no_sanitize__("cfi", "kcfi")))`), preserving function entry typeid preambles while suppressing cross-tree indirect-call `brk #0x8229` mismatches inside 4 specific translation units via `#pragma clang attribute push(DS_KCFI_OPT_OUT, apply_to = function)` / `pop`:
+     - `src/port618/nsproxy.c`
+     - `src/port618/proc_ns.c`
+     - `src/userns/live-mount-618.c`
+     - `src/userns/live-unix.c`
+   - Note: `patches/0001`–`0006` in `patches/` target the `@ayyy7128` baseline cleanly with `-p1 -F0`; the `DS_KCFI_OPT_OUT` pragma delta above is already integrated directly in `src/Droidspaces-LKM/`.
+4. **Antibrick & Runtime Fixes (`patches/0001`, `0002`, `0004`, `0005`, `0006`)**:
+   - `0001`: Refuses `droidspaces_ns` initialization (`-EBUSY`) when `droid_lkm` symbols are resident.
+   - `0002`: Preserves `user_ns_cachep` if namespaces outlive the module (`ds_userns_core_exit`), and asserts `WARN_ON_ONCE(task != current)` in `ds_ipc_task_install()`.
+   - `0004`: Typeid-aware 16-byte `adrp` inline hook stub in `src/port618/hooks.c`, protecting adjacent function `-4` kCFI typeid preambles (`patch_limit(size) = size - 4`).
+   - `0005`: Adds `src/userns/live-rstat.c` (`ds_css_rstat_flush` / `ds_css_rstat_updated` NULL/torn-list/released-css guards) and fixes `ds_userns_free_cgroup_ns()` teardown order (`ns_tree_remove` before `put_css_set`).
+   - `0006`: Enables `PIDFD_GET_USER_NAMESPACE` in `ds_pidfd_ioctl()` (`src/port618/pidfd.c`) with a NULL guard before `to_ns_common()`, resolving systemd 259 `status=233/RUNTIME_DIRECTORY` natively in the kernel layer.
+
+### 2.2 `src/droid_lkm/` & `src/jinghu-adaptation/` (`droid_lkm.ko`)
+
+1. **Upstream Base**: `Dere3046/_patchHarmony` commit `7af2f616a90ba87adfd5214632bcbe8017eab5a2`, with vendored GPL-2.0 dependencies (`deps/{HooKern,KallRecon,KernCall,Type_info}` and `.sdk/`).
+2. **`@ayyy7128` GKI `6.18.21` Port**:
+   - Added `syscall_entry=1` read-only `sys_call_table` + kprobe redirect path, `CONFIG_SHADOW_CALL_STACK` (`-ffixed-x18`) alignment in `build-flags.h`, and `munmap_vmi.o` selection.
+3. **Open-Source Hardening**:
+   - `src/droid_lkm/Makefile` adds `-ffile-prefix-map` mappings and overridable `ODIR` so clean builds embed zero host build paths.
+
+### 2.3 `src/jinghu-optional-adaptation/` & Companion Modules
+
+- Pure source, Makefiles, staged QEMU VM regression fixtures, and user-space test cases for:
+  - `ds_devtmpfs.ko` (`devtmpfs/`)
+  - `ds_ip6table_nat.ko` (`ipv6-nat/`)
+  - `ds_macvlan.ko` (`macvlan/`)
+  - `ds_xt_addrtype.ko` (`xt_addrtype/`)
+- `load-all-manual.sh` has `patches/0003` applied (using `ksud insmod`, updated `ds_devtmpfs.ko` hash, and device-agnostic kernel/BTF checks).
+
+---
+
+## 3. Excluded Artifacts & Sanitization Policy
+
+To keep the Git repository clean, reproducible, and free of large binaries or private workspace metadata:
+
+1. **Excluded Large Binaries & Build Outputs**:
+   - All prebuilt `.ko`, `.o`, `.zip`, `.btf` blobs (including `g284-vmlinux.btf`, `v35-tested.btf`, historical `artifacts/`, `experimental/`, `release/`, and `antibrick/dist/*.zip`). Prebuilt release archives continue to live on GitHub Releases.
+   - Prebuilt x86-64 ELF helper `.sdk/tools/replace-ollvm-sym` (source `replace-ollvm-sym.c` is kept).
+   - Python `__pycache__/` and `*.pyc` files, and `antibrick/.work/`.
+2. **Path & Metadata Sanitization**:
+   - All author-local WSL/Windows workspace paths and personal usernames in `src/jinghu-adaptation/`, `src/jinghu-optional-adaptation/`, and `src/tools/` were parameterized via environment variables (`DS_KERNEL_TREE`, `DS_KERNEL_SRC`, `DS_KERNEL_BUILD`, `DS_STAGE`, `DS_VM_STAGE`, `DS_NDK_CLANG`, `DS_LLVM_SUFFIX`).
+   - All kernel builds use `-ffile-prefix-map` to strip host filesystem paths from DWARF debug info and `.rodata` (`__FILE__` / `__bug_table`).
