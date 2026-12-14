@@ -1,5 +1,4 @@
-.sdk/
-deps/
+.sdk/tools/replace-ollvm-sym
 out/
 out-native/
 out-both/
@@ -11,9 +10,9 @@ out-both/
 *.symversions
 Module.symvers
 modules.order
-test/
+/test/
 dist/
-build/
+/build/
 .gradle/
 local.properties
 *.hprof

@@ -17,7 +17,7 @@ modules.order
 __pycache__/
 *.pyc
 .cache/
-build/
+/build/
 build-verify/
 bin/ds-preflight
 bin/ds-preflight-host
