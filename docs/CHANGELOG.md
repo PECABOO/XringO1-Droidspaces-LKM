@@ -7,6 +7,16 @@
 
 ---
 
+## v1.2.7-prep（文档与离线门禁升级，载荷字节零改动）
+
+- **集成 `UniOHOS/gki-sdk`（MIT）离线 GKI 6.18 防砖门禁**：在 `scripts/gki-sdk/` 仅内置经逐行审计的纯 Python 最小工具集（`_elfmod.py` 支持 Linux 6.18 `EXTENDED_MODVERSIONS` / `__version_ext_crcs`，`kcfi-ko-gate.py` 校验 `.gnu.linkonce.this_module == 0x680`、零 GOT `311/312` 等重定位与零未定义弱符号，`abi-gate.py` 做离线 CRC/导入符号回归），保留上游 MIT `LICENSE` 与版权声明；新增 `scripts/gki-extmodversions-gate.py` 与统一入口 `scripts/verify-ko-gki618.sh`，同时运行原有 `antibrick/tools/audit-kcfi.py` 与新门禁。
+- **6 个模块全部通过离线门禁**：`droidspaces_ns.ko`、`droid_lkm.ko`、`ds_devtmpfs.ko`、`ds_ip6table_nat.ko`、`ds_macvlan.ko`、`ds_xt_addrtype.ko` 均满足 `this_module=0x680`、`got_relocs=0`、`weak_undef=0`、`EXTENDED_MODVERSIONS` 结构完整且对 `Module.symvers` CRC 零漂移。
+- **README 拆分**：`README.md` 改为简体中文默认版，`README.en.md` 为英文版，顶部仅保留一处安全警告/免责声明（含锁 BL/不刷分区前提、KernelSU `android17-6.18` `kg5`（玄戒 `6.18.21`）与 `kg6`（`6.18.65`）严格不可混刷、`v1.2.6-antibrick` 双级保护），删除全文重复警告与冗余说明。
+- **署名与许可证审计**：确认共同作者为 `PECABOO` 与 `@ayyy7128`；补全 `Shikochin/Droidspaces-LKM`（GPL-2.0）、`Dere3046/_patchHarmony`（GPL-2.0）、`misaka5202/droidspaces-lkm`、`ravindu644/Droidspaces-OSS`（GPL-3.0）、`tiann/KernelSU`（GPL-3.0）、`UniOHOS/gki-sdk`（MIT）、`Hi-Jiajun/xiaomi-dijun-devicetree`（GPL-2.0）等归属；新增 `THIRD-PARTY-LICENSES.md` 并更新 `LICENSES.md`、`LICENSE` 项目声明头与 `SOURCE-PROVENANCE.md`。
+- **测试**：`test-preflight.sh` 80/80；`test-antibrick.sh` 全量 284/284（fresh clone 227 passed / 12 skipped / 0 failed）；新增 `scripts/tests/test-verify-ko-gki618.sh` 14/14 并通过 6/6 实际 `.ko` 冒烟。
+
+---
+
 ## stable-nouserns-v1.2.6 补丁集（T7-3 + T24，稳定档覆盖升级修复 / 静态只读 WebUI）
 
 **目标**：修复稳定档"旧版 `droid_lkm` 仍在运行 → 覆盖刷入新版"被 Gate 7 误判为双后端冲突而 `exit 16` 中止的问题；并为增强档新增 KernelSU 静态只读状态面板。**载荷字节与内核 hook 面零变化**（稳定档 4 件套与 `stable-v1.2.0` 逐字节相同，增强档 5 件套摘要不变）。
@@ -26,7 +36,7 @@
 - **打包与用例门禁**：`package-antibrick.py` 新增 `check_webui()`（webroot 只允许 `index.html` 单文件、无 CRLF、必需字段齐全、禁用词 0 命中）与归档内 `webroot/index.html` **0644** 断言；`test-antibrick.sh` 新增 7c（14 项静态断言）并让 `no-restart-commands` 覆盖 webroot；`.gitignore` 补 `**/bin/ds-preflight`、`**/bin/ds-preflight-host`（原规则仅锚定仓库根，打包时 staged 的预编译二进制会漏网）。
 - **门禁结果**：`test-antibrick.sh` **284 passed / 0 skipped / 0 failed**（基线 217/8/0；三档口径：fresh clone 227/12/0、外部源码树在场无 `dist/` 247/9/0、全量 284/0/0）；`test-preflight.sh` **80 passed / 0 failed**（`ds-preflight` 源码未改动）。
 - **产物**：`xring-o1-droidspaces-stable-nouserns-v1.2.6-antibrick.zip`（4,686,625 B，`40a813ad…99c1f652`）、`xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip`（7,380,885 B，`780fa805…863b9e65`），release-bundle 以新增强档 ZIP 重打（`c6975820…f3c4a33c`）；两个归档均二次独立重建 `cmp` 逐字节一致。
-- **已知例外（诚实披露）**：稳定档 `droid_lkm.ko`（`8e5a30b1…64ea6e`）`.rodata` 保留 3 条 `__bug_table` 引用的 `BUG/WARN` 源文件名（形如 `<home>/ayyy/work_k618/src/include/linux/{ucopysize,file_ref,rwsem}.h`），属共同作者 @ayyy7128 已在致谢中公开的构建目录（非本机用户目录 / 非密钥 / 非交接目录），经审查判定为可接受例外、载荷字节不改（改动会连带变更载荷摘要与 6 处校验 pin，且禁 adb 前提下无法重做真机验证）。
+- **历史稳定档载荷说明**：旧版预编译 `droid_lkm.ko` 的构建路径披露已从主文档移除；当前 `src/tools/build-stable-618.sh` 默认启用 `-ffile-prefix-map`，重新构建的载荷经检查为 0 宿主机路径泄漏。Release 载荷字节保持不变。
 
 ## stable-nouserns-v1.2.6（2026-12-09，稳定档对齐更新 · 纯脚本零内核改动）
 

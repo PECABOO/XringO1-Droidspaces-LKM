@@ -13,7 +13,7 @@
 1. **宿主机工具**：
    - `clang` / `ld.lld` / `llvm-ar` / `llvm-nm` / `llvm-objcopy` / `llvm-objdump`（已实测 **Clang/LLVM 20.1.2** 与 **Clang/LLVM 21.1.8**）
    - `make`、`gcc`、`bash`、`rsync`、`python3`
-   - `aarch64-linux-gnu-readelf` 与 `aarch64-linux-gnu-objdump`（`antibrick/tools/audit-kcfi.py` 依赖）
+   - `aarch64-linux-gnu-readelf`、`aarch64-linux-gnu-objdump`、`aarch64-linux-gnu-as`（`antibrick/tools/audit-kcfi.py` 与 `scripts/tests/test-verify-ko-gki618.sh` 依赖）
    - 可选：`pahole`（用于本地生成 `.btf` 并与设备 `/sys/kernel/btf/vmlinux` 比对）、`shellcheck`（脚本静态检查）
 2. **已准备的 Android 17 GKI `6.18.21` 内核树**：
    - `KERNEL_SOURCE`：对应 `6.18.21` 内核源码树
@@ -77,6 +77,17 @@ bash src/tools/build-stable-618.sh \
 python3 antibrick/tools/audit-kcfi.py "$OUT_USERNS/droidspaces_ns.ko"
 ```
 
+统一离线 GKI 6.18 门禁（推荐；同时运行 `audit-kcfi.py`、内置 `gki-kcfi-ko-gate` 的 `.this_module=0x680` / 零 GOT `311/312` 检查与 `EXTENDED_MODVERSIONS` / CRC 检查）：
+
+```bash
+bash scripts/verify-ko-gki618.sh \
+  --symvers src/build-inputs/g1d099.Module.symvers \
+  "$OUT_USERNS/droidspaces_ns.ko"
+# 6 个模块可一次传入；--json-dir DIR 可输出结构化报告
+# 可选 --vmlinux <vmlinux> 交叉核验 __kcfi_typeid_*；--abi-gate 运行完整 gki-abi-gate
+bash scripts/tests/test-verify-ko-gki618.sh
+```
+
 验证输出应包含：
 - `vermagic` 为 `6.18.21-android17-5-g1d099fcb35e0-abogki538445360-4k SMP preempt mod_unload modversions aarch64`（若针对 `g1d099` 树构建）
 - 全部 kCFI typeid 检查通过（无未对齐 / 被破坏的邻接函数 typeid）
@@ -123,7 +134,7 @@ Building the out-of-tree `arm64` kernel modules for GKI `6.18.21` requires:
 1. **Host Toolchain & Utilities**:
    - `clang`, `ld.lld`, `llvm-ar`, `llvm-nm`, `llvm-objcopy`, `llvm-objdump` (tested with **Clang/LLVM 20.1.2** and **21.1.8**)
    - `make`, `gcc`, `bash`, `rsync`, `python3`
-   - `aarch64-linux-gnu-readelf` and `aarch64-linux-gnu-objdump` (required by `antibrick/tools/audit-kcfi.py`)
+   - `aarch64-linux-gnu-readelf`, `aarch64-linux-gnu-objdump`, `aarch64-linux-gnu-as` (required by `antibrick/tools/audit-kcfi.py` and `scripts/tests/test-verify-ko-gki618.sh`)
    - Optional: `pahole` (for local BTF comparison against device `/sys/kernel/btf/vmlinux`), `shellcheck`
 2. **Prepared Android 17 GKI `6.18.21` Kernel Tree**:
    - `KERNEL_SOURCE`: `6.18.21` kernel source tree
@@ -181,6 +192,12 @@ bash src/tools/build-stable-618.sh \
 1. **kCFI & Import Audit**:
    ```bash
    python3 antibrick/tools/audit-kcfi.py "$OUT_USERNS/droidspaces_ns.ko"
+
+   # Unified offline GKI 6.18 gate (audit-kcfi + gki-kcfi-ko-gate + EXTENDED_MODVERSIONS)
+   bash scripts/verify-ko-gki618.sh \
+     --symvers src/build-inputs/g1d099.Module.symvers \
+     "$OUT_USERNS/droidspaces_ns.ko"
+   bash scripts/tests/test-verify-ko-gki618.sh
    ```
 2. **Host Path Leak Check**:
    ```bash

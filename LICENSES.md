@@ -2,7 +2,7 @@
 
 **Co-Authors / 共同作者**: **[PECABOO](https://github.com/PECABOO)** & **[@ayyy7128](https://github.com/ayyy7128)**
 
-This repository is distributed under the **GNU General Public License v2.0 (`GPL-2.0`)**, matching the Linux kernel modules and upstream LKM frameworks it builds upon. See [`LICENSE`](LICENSE) for the full GPL-2.0 license text.
+This repository is distributed under the **GNU General Public License v2.0 (`GPL-2.0`)**, matching the Linux kernel modules and upstream LKM frameworks it builds upon. See [`LICENSE`](LICENSE) for the full GPL-2.0 text and [`THIRD-PARTY-LICENSES.md`](THIRD-PARTY-LICENSES.md) for complete third-party notices.
 
 ---
 
@@ -10,9 +10,11 @@ This repository is distributed under the **GNU General Public License v2.0 (`GPL
 
 | Directory / Component | License | Upstream / Author | Notes |
 |---|---|---|---|
-| Root (`LICENSE`, `README.md`, `docs/`) | `GPL-2.0` | PECABOO & `@ayyy7128` | Project documentation, release notes, build guide |
+| Root (`LICENSE`, `README.md`, `README.en.md`, `LICENSES.md`, `THIRD-PARTY-LICENSES.md`, `docs/`) | `GPL-2.0` | PECABOO & `@ayyy7128` | Project documentation, release notes, build guide |
 | `patches/` (`0001`–`0006`) | `GPL-2.0` | PECABOO | Anti-brick, kCFI 16B `adrp` stub, `rstat` NULL guard, and `PIDFD_GET_USER_NAMESPACE` patches |
 | `antibrick/` | `GPL-2.0` | PECABOO | `ds-preflight` (C), KernelSU module scripts, `ds-guard`, `ds-fix-container-systemd`, read-only WebUI, packer & test suite |
+| `scripts/verify-ko-gki618.sh`, `scripts/gki-extmodversions-gate.py`, `scripts/tests/` | `GPL-2.0` | PECABOO | Unified offline GKI 6.18 anti-brick wrapper, `EXTENDED_MODVERSIONS` gate, unit/smoke tests |
+| `scripts/gki-sdk/` | `MIT` | `UniOHOS/gki-sdk@084f767e` | Vendored minimal `_elfmod.py`, `kcfi-ko-gate.py`, `abi-gate.py` with upstream MIT `LICENSE` and copyright headers preserved |
 | `src/Droidspaces-LKM/` | `GPL-2.0` | `Shikochin/Droidspaces-LKM@8c14b35c` + `@ayyy7128` + PECABOO | Core `droidspaces_ns` USER_NS / PID / IPC / mount / FUSE LKM ported to GKI 6.18.21 with `0001`–`0006` & selective kCFI opt-out |
 | `src/Droidspaces-LKM/vendor/kallrecon/` | `GPL-2.0` | `Dere3046/KallRecon@b258fb67` | Embedded KallRecon symbol resolver snapshot |
 | `src/droid_lkm/` | `GPL-2.0` | `Dere3046/_patchHarmony@7af2f616` + `@ayyy7128` | Stable-tier PID / IPC / SysV / mqueue LKM ported to GKI 6.18.21 (`syscall_entry=1` kprobe dispatch) |
@@ -39,7 +41,12 @@ This repository is distributed under the **GNU General Public License v2.0 (`GPL
    - Base implementation of `droid_lkm`, plus supporting libraries `HooKern`, `KallRecon`, `KernCall`, `Type_info`, and `KMSDK`.
 3. **Linux Kernel / Android 17 GKI `6.18.21`** (`GPL-2.0-only`)
    - Reference kernel headers/configurations and companion driver sources (`devtmpfs`, `ip6table_nat`, `macvlan`, `xt_addrtype`).
-4. **Community Acknowledgements**
-   - [ravindu644/Droidspaces-OSS](https://github.com/ravindu644/Droidspaces-OSS)
-   - [tiann/KernelSU](https://github.com/tiann/KernelSU)
-   - [cyanmint/lkm4ctr](https://github.com/cyanmint/lkm4ctr) & [misaka5202/droidspaces-lkm](https://github.com/misaka5202/droidspaces-lkm)
+4. **[UniOHOS/gki-sdk](https://github.com/UniOHOS/gki-sdk)** (`MIT`)
+   - Pinned commit: `084f767eecdd876c3140e7596518bd19b4844c1e`
+   - Pure-Python offline GKI 6.18 ELF / kCFI / GOT / `EXTENDED_MODVERSIONS` / CRC gates vendored under `scripts/gki-sdk/` (`_elfmod.py`, `kcfi-ko-gate.py`, `abi-gate.py`). Upstream MIT `LICENSE` and copyright headers preserved.
+5. **Community References & Ecosystem**
+   - [misaka5202/droidspaces-lkm](https://github.com/misaka5202/droidspaces-lkm) — multi-KMI / minimal-intrusion reference (no explicit license file at the inspected HEAD; referenced as community design only, no source copied).
+   - [ravindu644/Droidspaces-OSS](https://github.com/ravindu644/Droidspaces-OSS) (`GPL-3.0`) — Droidspaces open-source runtime (separate userspace project; not linked into kernel modules).
+   - [tiann/KernelSU](https://github.com/tiann/KernelSU) (`GPL-3.0`) — KernelSU LKM ecosystem/interface reference (separate project).
+   - [Hi-Jiajun/xiaomi-dijun-devicetree](https://github.com/Hi-Jiajun/xiaomi-dijun-devicetree) (`GPL-2.0`) — XRING O1 hardware / device-tree reference.
+   - [Dere3046/KallRecon](https://github.com/Dere3046/KallRecon), [cyanmint/lkm4ctr](https://github.com/cyanmint/lkm4ctr), [SuperTurtleDev/anland](https://github.com/SuperTurtleDev/anland) (`GPL-3.0`), [collegeming/xring-o3-droidspaces-package](https://github.com/collegeming/xring-o3-droidspaces-package), [PECABOO/Droidspaces-Xring-O1](https://github.com/PECABOO/Droidspaces-Xring-O1).
