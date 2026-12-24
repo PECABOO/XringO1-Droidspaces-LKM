@@ -40,7 +40,7 @@ def load_symvers(path: str) -> dict[str, int]:
     table: dict[str, int] = {}
     with open(path, encoding="utf-8", errors="replace") as fh:
         for line in fh:
-            cols = line.rstrip("\n").split("\t")
+            cols = line.strip().split()
             if len(cols) < 2 or not cols[0].startswith("0x"):
                 continue
             try:
@@ -138,6 +138,21 @@ def audit_one(path: str, KoElf, symvers: dict[str, int] | None,
 
     crc_mismatches: list[dict] = []
     missing_symvers: list[str] = []
+    imports = elf.imports()
+    if symvers is not None:
+        unversioned_imports = sorted(
+            s for s in imports if s != "module_layout" and s in symvers and s not in versions
+        )
+    else:
+        unversioned_imports = sorted(
+            s for s in imports if s != "module_layout" and s not in versions
+        )
+    if unversioned_imports:
+        errors.append(
+            "unversioned strong imported symbols=%d (%s)"
+            % (len(unversioned_imports), ", ".join(unversioned_imports[:10]))
+        )
+
     if symvers is not None:
         for sym, expect in sorted(versions.items()):
             if sym not in symvers:
@@ -167,6 +182,8 @@ def audit_one(path: str, KoElf, symvers: dict[str, int] | None,
         "version_entries": len(versions),
         "vermagic": vermagic,
         "symvers_checked": symvers is not None,
+        "unversioned_imports": len(unversioned_imports),
+        "unversioned_import_symbols": unversioned_imports,
         "symvers_crc_mismatch": len(crc_mismatches),
         "symvers_missing": len(missing_symvers),
         "symvers_mismatches": crc_mismatches,

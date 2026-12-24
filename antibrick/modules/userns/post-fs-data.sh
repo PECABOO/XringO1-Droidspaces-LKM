@@ -13,6 +13,10 @@ MODDIR=${0%/*}
 
 ds_guard_init || exit 0
 
+if [ -x "$MODDIR/bin/ds-ftun-guard" ]; then
+    sh "$MODDIR/bin/ds-ftun-guard" --unload --root "$ROOT" >>"$LOG" 2>&1 || true
+fi
+
 if ds_breaker_check; then
     ds_log 'post-fs-data: breaker tripped, module disabled for this install'
     exit 0

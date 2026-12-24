@@ -184,14 +184,16 @@ import sys
 
 with open(sys.argv[1], encoding="utf-8") as fh:
     r = json.load(fh)
-bad = r["misaligned_functions"] + r["functions_at_section_start"]
+typeids_in_code = r.get("kcfi_typeid_in_code_sections", 0)
+bad = r["misaligned_functions"] + r["functions_at_section_start"] + typeids_in_code
 print(
-    "funcs=%d misaligned=%d section_start=%d typeids=%d indirect=%d unguarded=%d"
+    "funcs=%d misaligned=%d section_start=%d typeids=%d typeids_in_code=%d indirect=%d unguarded=%d"
     % (
         r["function_symbols"],
         r["misaligned_functions"],
         r["functions_at_section_start"],
         r["kcfi_typeid_symbols"],
+        typeids_in_code,
         r["indirect_calls"],
         r["indirect_calls_without_kcfi_check"],
     )

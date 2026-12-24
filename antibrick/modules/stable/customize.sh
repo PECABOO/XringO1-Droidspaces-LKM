@@ -32,12 +32,13 @@ check_hash kernel/ds_macvlan.ko f9c81d48e75168c27660f786228af8f0f92ae0a29e7425e7
 # set_perm below still applies the final ownership and mode.
 chmod 0755 "$MODPATH/bin/ds-preflight" 2>/dev/null
 [ -x "$MODPATH/bin/ds-preflight" ] || abort '! 缺少 ds-preflight。'
-chmod 0755 "$MODPATH/bin/ds-guard" "$MODPATH/bin/ds-fix-container-systemd" 2>/dev/null
+chmod 0755 "$MODPATH/bin/ds-guard" "$MODPATH/bin/ds-fix-container-systemd" "$MODPATH/bin/ds-ftun-guard" 2>/dev/null
 
 set_perm_recursive "$MODPATH" 0 0 0755 0644
 set_perm "$MODPATH/bin/ds-preflight" 0 0 0755
 set_perm "$MODPATH/bin/ds-guard" 0 0 0755
 set_perm "$MODPATH/bin/ds-fix-container-systemd" 0 0 0755
+set_perm "$MODPATH/bin/ds-ftun-guard" 0 0 0755
 set_perm "$MODPATH/customize.sh" 0 0 0755
 set_perm "$MODPATH/post-fs-data.sh" 0 0 0755
 set_perm "$MODPATH/service.sh" 0 0 0755

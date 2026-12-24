@@ -71,7 +71,7 @@ USERNS_LOAD_ORDER = (
 
 SCRIPT_SUFFIXES = (".sh",)
 EXTRA_SCRIPTS = ("action.sh", "bin/ds-guard", "bin/ds-userns-on",
-                 "bin/ds-fix-container-systemd")
+                 "bin/ds-fix-container-systemd", "bin/ds-ftun-guard")
 
 # The KernelSU WebUI entry point.  One self-contained page: everything it needs
 # is inline, so the archive must not grow a second web asset (a stylesheet, a
@@ -164,7 +164,7 @@ def check_stable(mod: dict) -> None:
         fail("stable:customize.sh: must never load kernel code")
     if 'chmod 0755 "$MODPATH/bin/ds-preflight"' not in cust:
         fail("stable:customize.sh: missing the pre-probe chmod of bin/ds-preflight")
-    for rel in ("bin/ds-guard", "bin/ds-fix-container-systemd"):
+    for rel in ("bin/ds-guard", "bin/ds-fix-container-systemd", "bin/ds-ftun-guard"):
         if f'set_perm "$MODPATH/{rel}" 0 0 0755' not in cust:
             fail(f"stable:customize.sh: does not set 0755 on {rel}")
         if f'"$MODPATH/{rel}"' not in cust.split("set_perm_recursive")[0]:
@@ -193,6 +193,12 @@ def check_stable(mod: dict) -> None:
                 fail(f"stable:ds-fix-container-systemd: missing '{needle}'")
         if userns_fixer.is_file() and fixer.read_bytes() != userns_fixer.read_bytes():
             fail("stable:bin/ds-fix-container-systemd differs from userns copy")
+    ftun = mod["dir"] / "bin" / "ds-ftun-guard"
+    userns_ftun = USERNS["dir"] / "bin" / "ds-ftun-guard"
+    if not ftun.is_file():
+        fail("stable: missing bin/ds-ftun-guard")
+    elif userns_ftun.is_file() and ftun.read_bytes() != userns_ftun.read_bytes():
+        fail("stable:bin/ds-ftun-guard differs from userns copy")
     uninst = (mod["dir"] / "uninstall.sh").read_text(encoding="utf-8")
     for needle in ("/data/adb/ds_guard", "/dev/.xring_o1_droidspaces"):
         if needle not in uninst:
@@ -286,6 +292,10 @@ def check_userns(mod: dict) -> None:
             fail(f"userns:customize.sh: does not set 0755 on {rel}")
         if f'chmod 0755 "$MODPATH/{rel}"' not in cust:
             fail(f"userns:customize.sh: does not pre-chmod {rel} after unzip")
+    if 'set_perm "$MODPATH/bin/ds-ftun-guard" 0 0 0755' not in cust:
+        fail("userns:customize.sh: does not set 0755 on bin/ds-ftun-guard")
+    if '"$MODPATH/bin/ds-ftun-guard"' not in cust.split("set_perm_recursive")[0]:
+        fail("userns:customize.sh: does not pre-chmod bin/ds-ftun-guard after unzip")
     for name, want in mod["payloads"].items():
         if want not in cust:
             fail(f"userns:customize.sh: does not verify {name}")
@@ -440,14 +450,14 @@ def build(mod: dict, out_dir: Path) -> Path:
             if required not in names:
                 fail(f"{label}: archive is missing {required}")
         if label == "stable":
-            for required in ("bin/ds-guard", "bin/ds-fix-container-systemd"):
+            for required in ("bin/ds-guard", "bin/ds-fix-container-systemd", "bin/ds-ftun-guard"):
                 if required not in names:
                     fail(f"{label}: archive is missing {required}")
                 info = archive.getinfo(required)
                 if (info.external_attr >> 16) & 0o777 != 0o755:
                     fail(f"{label}: {required} is not stored as 0755")
         if label == "userns":
-            for required in ("action.sh", "bin/ds-fix-container-systemd"):
+            for required in ("action.sh", "bin/ds-fix-container-systemd", "bin/ds-ftun-guard"):
                 if required not in names:
                     fail(f"{label}: archive is missing {required}")
                 info = archive.getinfo(required)

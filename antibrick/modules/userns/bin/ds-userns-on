@@ -92,6 +92,11 @@ ds_check_payload "$MODDIR/kernel/ds_devtmpfs.ko" "$DEVTMPFS_HASH" ||
 ds_check_payload "$MODDIR/kernel/ds_macvlan.ko" "$MACVLAN_HASH" ||
     die 'macvlan payload hash mismatch'
 
+if ! ds_lock_acquire; then
+    die 'another loader holds the lock; wait for it to finish and retry'
+fi
+trap 'ds_lock_release' 0 1 2 3 15
+
 say 'running ds-preflight'
 "$PREFLIGHT" --root "$ROOT" --config "$CONF" \
     --payload "$MODDIR/kernel/droidspaces-ns-o1-fuse-pidref-v35-current.ko" \

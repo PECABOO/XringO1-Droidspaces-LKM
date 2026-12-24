@@ -23,6 +23,12 @@ PREFLIGHT=$MODDIR/bin/ds-preflight
 
 ds_log "service start: kernel=$(uname -r)"
 
+# Locked-BL temp-root skips post-fs-data.sh; run the idempotent 6-gate ftun.ko
+# guard synchronously here before any LKM load or container netns creation.
+if [ -x "$MODDIR/bin/ds-ftun-guard" ]; then
+    sh "$MODDIR/bin/ds-ftun-guard" --unload --root "$ROOT" >>"$LOG" 2>&1 || true
+fi
+
 if ds_breaker_check; then
     ds_log 'service: breaker tripped, nothing will be loaded'
     exit 0
@@ -79,7 +85,7 @@ done
 
 if [ -x "$PREFLIGHT" ]; then
     ds_log 'service: running ds-preflight'
-    set -- --root "$ROOT" --no-symbol-check \
+    set -- --root "$ROOT" --no-symbol-check --for-backend droid_lkm \
         --payload "$MODDIR/kernel/droid_lkm.ko" \
         --payload-sha256 "$DROID_HASH"
     if [ -f "$MODDIR/etc/preflight.conf" ]; then
@@ -95,6 +101,12 @@ if [ -x "$PREFLIGHT" ]; then
 else
     ds_log 'service: ds-preflight missing, refusing to load'
     ds_status '[加载失败] 缺少 ds-preflight；拒绝加载。'
+    exit 0
+fi
+
+if ds_is_loaded droidspaces_ns; then
+    ds_log 'service: droidspaces_ns is resident; refusing to stack droid_lkm (single backend rule)'
+    ds_status '[已拦截] droidspaces_ns 已驻留；拒绝叠载 droid_lkm。'
     exit 0
 fi
 

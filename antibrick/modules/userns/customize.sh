@@ -40,7 +40,7 @@ chmod 0755 "$MODPATH/bin/ds-preflight" 2>/dev/null
 # the operator may also call the helpers directly, so they must be executable.
 chmod 0755 "$MODPATH/action.sh" 2>/dev/null
 chmod 0755 "$MODPATH/bin/ds-fix-container-systemd" 2>/dev/null
-chmod 0755 "$MODPATH/bin/ds-guard" "$MODPATH/bin/ds-userns-on" 2>/dev/null
+chmod 0755 "$MODPATH/bin/ds-guard" "$MODPATH/bin/ds-userns-on" "$MODPATH/bin/ds-ftun-guard" 2>/dev/null
 
 # mode=l0 is the shipped default; an operator can switch it to off later.
 printf 'l0\n' >"$MODPATH/mode"
@@ -50,6 +50,7 @@ set_perm "$MODPATH/bin/ds-preflight" 0 0 0755
 set_perm "$MODPATH/bin/ds-guard" 0 0 0755
 set_perm "$MODPATH/bin/ds-userns-on" 0 0 0755
 set_perm "$MODPATH/bin/ds-fix-container-systemd" 0 0 0755
+set_perm "$MODPATH/bin/ds-ftun-guard" 0 0 0755
 set_perm "$MODPATH/action.sh" 0 0 0755
 set_perm "$MODPATH/customize.sh" 0 0 0755
 set_perm "$MODPATH/post-fs-data.sh" 0 0 0755

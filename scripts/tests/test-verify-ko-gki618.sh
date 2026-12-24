@@ -246,6 +246,67 @@ else
     bad "optional abi-gate on good fixture failed: rc=$RC output=$OUT"
 fi
 
+# 9b. Unversioned strong import must fail gki-extmodversions-gate.
+cat >"$WORK/unver_imp.s" <<'EOF'
+.section .text,"ax",@progbits
+.space 4
+.globl fixture_fn
+.type fixture_fn,%function
+fixture_fn:
+    stp x29, x30, [sp, #-16]!
+    bl _printk
+    ldp x29, x30, [sp], #16
+    ret
+.size fixture_fn, .-fixture_fn
+.section .gnu.linkonce.this_module,"aw",@progbits
+.space 0x680
+.section .modinfo,"a",@progbits
+.asciz "vermagic=6.18.21 SMP preempt mod_unload modversions aarch64"
+.section __version_ext_crcs,"a",@progbits
+.long 0x12345678
+.section __version_ext_names,"a",@progbits
+.asciz "memset"
+EOF
+assemble unver_imp || bad "assemble unversioned-import fixture"
+OUT=$(bash "$WRAPPER" --symvers "$WORK/symvers" "$WORK/unver_imp.ko" 2>&1)
+RC=$?
+if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q 'unversioned strong imported symbols=1'; then
+    ok
+else
+    bad "unversioned strong import fixture must fail: rc=$RC output=$OUT"
+fi
+
+# 9c. __kcfi_typeid_* placed in a code section (non-SHN_ABS) must fail both audit-kcfi and kcfi-ko-gate.
+cat >"$WORK/bad_typeid.s" <<'EOF'
+.section .text,"ax",@progbits
+.space 4
+.globl __kcfi_typeid_fake_fn
+__kcfi_typeid_fake_fn:
+    nop
+.globl fixture_fn
+.type fixture_fn,%function
+fixture_fn:
+    ret
+.size fixture_fn, .-fixture_fn
+.section .gnu.linkonce.this_module,"aw",@progbits
+.space 0x680
+.section .modinfo,"a",@progbits
+.asciz "vermagic=6.18.21 SMP preempt mod_unload modversions aarch64"
+.section __version_ext_crcs,"a",@progbits
+.long 0x12345678
+.section __version_ext_names,"a",@progbits
+.asciz "memset"
+EOF
+assemble bad_typeid || bad "assemble bad-typeid fixture"
+OUT=$(bash "$WRAPPER" "$WORK/bad_typeid.ko" 2>&1)
+RC=$?
+if [ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q '\[audit-kcfi\] FAIL' \
+    && printf '%s' "$OUT" | grep -q 'non-SHN_ABS __kcfi_typeid_\* symbols=1'; then
+    ok
+else
+    bad "non-SHN_ABS __kcfi_typeid_* fixture must fail: rc=$RC output=$OUT"
+fi
+
 # 10. Optional smoke test against staged real .ko copies (outside the repo).
 SMOKE_DIR="$REPO/../ko-test-build"
 if [ -f "$SMOKE_DIR/userns/droidspaces_ns.ko" ] && [ -f "$SMOKE_DIR/stable/droid_lkm.ko" ] \

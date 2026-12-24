@@ -39,7 +39,7 @@ def load_symvers(path, treat_all_as_kernel=False):
     mods = {}
     with open(path, encoding='utf-8', errors='replace') as f:
         for line in f:
-            cols = line.rstrip('\n').split('\t')
+            cols = line.strip().split()
             if len(cols) < 2 or not cols[0].startswith('0x'):
                 continue
             crc = int(cols[0], 16)

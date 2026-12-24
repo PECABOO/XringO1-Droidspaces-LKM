@@ -50,8 +50,8 @@ reset)
     rm -f "$MODDIR/disable" 2>/dev/null
     rm -f "$GUARD_DIR/breaker.log" 2>/dev/null
     rm -f "$GUARD_DIR/dmesg.log" 2>/dev/null
-    printf '0\n' >"$GUARD_DIR/armed_seq"
-    printf '0\n' >"$GUARD_DIR/ok_seq"
+    ds_guard_write armed_seq 0
+    ds_guard_write ok_seq 0
     rm -rf "$STATE_DIR/lock" 2>/dev/null
     sync
     echo "sentinel reset: armed_seq=0 ok_seq=0, disable removed"

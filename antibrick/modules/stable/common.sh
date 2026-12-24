@@ -12,8 +12,8 @@
 
 ROOT=${DS_ROOT:-}
 MODDIR=${MODDIR:-${0%/*}}
-GUARD_DIR=${DS_GUARD_DIR:-$ROOT/data/adb/ds_guard}
-STATE_DIR=${DS_STATE_DIR:-$ROOT/dev/.xring_o1_droidspaces}
+GUARD_DIR=${DS_GUARD_DIR:-$ROOT/data/adb/ds_guard/stable}
+STATE_DIR=${DS_STATE_DIR:-$ROOT/dev/.xring_o1_droidspaces/stable}
 LOG=$MODDIR/load.log
 
 ds_ksud() {
@@ -48,7 +48,7 @@ ds_droidspaces() {
 }
 
 ds_now() {
-    date '+%F %T' 2>/dev/null || printf 'unknown-time'
+    date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || printf 'unknown-time'
 }
 
 ds_log() {
@@ -117,11 +117,16 @@ ds_wait_boot_completed() {
 # permanent disable for that install.
 # ---------------------------------------------------------------------------
 
+ds_guard_write() {
+    _ds_tmp="$GUARD_DIR/.$1.tmp.$$"
+    printf '%s\n' "$2" >"$_ds_tmp" && sync && mv -f "$_ds_tmp" "$GUARD_DIR/$1" && sync
+}
+
 ds_guard_init() {
     mkdir -p "$GUARD_DIR" 2>/dev/null || return 1
     chmod 0700 "$GUARD_DIR" 2>/dev/null
-    [ -f "$GUARD_DIR/armed_seq" ] || printf '0\n' >"$GUARD_DIR/armed_seq"
-    [ -f "$GUARD_DIR/ok_seq" ] || printf '0\n' >"$GUARD_DIR/ok_seq"
+    [ -f "$GUARD_DIR/armed_seq" ] || ds_guard_write armed_seq 0 || return 1
+    [ -f "$GUARD_DIR/ok_seq" ] || ds_guard_write ok_seq 0 || return 1
     return 0
 }
 
@@ -137,7 +142,7 @@ ds_guard_bump() {
     ds_guard_init || return 1
     _ds_v=$(ds_guard_get "$1")
     _ds_v=$((_ds_v + 1))
-    printf '%s\n' "$_ds_v" >"$GUARD_DIR/$1"
+    ds_guard_write "$1" "$_ds_v"
 }
 
 # Returns 0 when the sentinel tripped (and the module is now disabled),
@@ -196,22 +201,49 @@ ds_lock_release() {
 # ---------------------------------------------------------------------------
 
 ds_stop_containers() {
-    _ds_bin=$ROOT/data/local/Droidspaces/bin/droidspaces
-    [ -x "$_ds_bin" ] || return 0
+    _ds_bin=$(ds_droidspaces 2>/dev/null) || return 0
+    # v7.3.0+: bare `stop` stops every running container; `--all` is rejected.
+    # Try bare `stop` first and fall back to `stop --all` for older builds.
+    DS_NO_PROXY=1 "$_ds_bin" stop >/dev/null 2>&1 && return 0
     DS_NO_PROXY=1 "$_ds_bin" stop --all >/dev/null 2>&1 || true
 }
 
-# Scan dmesg for ten minutes after a load.  On the first kernel complaint the
-# module disables itself and stops containers; it never restarts the device.
+# Scan incremental dmesg with a multi-line sliding context window so ARM64
+# Oops/BUG/kCFI/pernet/rstat/ftun traces spanning multiple lines are caught.
 ds_dmesg_watch() {
     _ds_deadline=$(( $(date +%s 2>/dev/null || echo 0) + ${DS_WATCH_SECONDS:-600} ))
+    _ds_base=$(dmesg 2>/dev/null | wc -l | awk '{print $1}')
+    case "$_ds_base" in
+    '' | *[!0-9]*) _ds_base=0 ;;
+    esac
     while :; do
         _ds_now_ts=$(date +%s 2>/dev/null || echo 0)
         [ "$_ds_now_ts" -ge "$_ds_deadline" ] && return 0
-        _ds_hit=$(dmesg 2>/dev/null | grep -E \
-            'BUG:|Oops|general protection fault|Unable to handle kernel|WARNING: CPU|refcount_t|use-after-free|slab corruption' \
-            | grep -E 'droid_lkm|droidspaces|ds_userns|ds_devtmpfs|ds_macvlan|ds_xt_addrtype' \
-            | tail -n 5)
+        _ds_total=$(dmesg 2>/dev/null | wc -l | awk '{print $1}')
+        case "$_ds_total" in
+        '' | *[!0-9]*) _ds_total=0 ;;
+        esac
+        [ "$_ds_total" -lt "$_ds_base" ] && _ds_base=0
+        _ds_hit=$(dmesg 2>/dev/null | awk -v base="$_ds_base" -v win=25 \
+            -v err_re='BUG:|Oops|general protection fault|Unable to handle kernel|WARNING: CPU|refcount_t|use-after-free|slab corruption|CFI failure|Kernel panic' \
+            -v mod_re='droid_lkm|droidspaces|ds_userns|ds_devtmpfs|ds_macvlan|ds_xt_addrtype|ds_ip6table_nat|css_rstat_flush|ftun|pernet' '
+            NR <= base { next }
+            {
+                lines[NR] = $0
+                if ($0 ~ err_re) err_seen = NR
+                if ($0 ~ mod_re) mod_seen = NR
+                if (err_seen && mod_seen && (NR - err_seen) <= win && (NR - mod_seen) <= win) {
+                    start = (err_seen < mod_seen ? err_seen : mod_seen) - 2
+                    if (start <= base) start = base + 1
+                    for (i = start; i <= NR; i++) {
+                        if (i in lines) print lines[i]
+                    }
+                    exit 0
+                }
+                old = NR - (win + 5)
+                if (old in lines) delete lines[old]
+            }
+        ')
         if [ -n "$_ds_hit" ]; then
             printf '%s\n' "$_ds_hit" >>"$GUARD_DIR/dmesg.log" 2>/dev/null
             : >"$MODDIR/disable"

@@ -310,6 +310,27 @@ printf 'droidspaces_ns 1234567 0 - Live 0x0\n' >"$R/proc/modules"
 run 0 $(base_args "$R" "$C") --no-symbol-check
 contains "idempotent"
 
+CASE=gate7-pass-idempotent-explicit-userns
+# shellcheck disable=SC2046
+run 0 $(base_args "$R" "$C") --no-symbol-check --for-backend droidspaces_ns
+contains "idempotent"
+
+CASE=gate7-fail-droidspaces-ns-for-stable
+# shellcheck disable=SC2046
+run 16 $(base_args "$R" "$C") --no-symbol-check --for-backend droid_lkm
+contains "droidspaces_ns is resident"
+
+CASE=gate7-fail-droidspaces-ns-inferred-payload
+printf 'dummy droid_lkm payload\n' >"$WORK/droid_lkm.ko"
+DROID_SHA=$(sha256sum "$WORK/droid_lkm.ko" | awk '{print $1}')
+# shellcheck disable=SC2046
+run 16 $(base_args "$R" "$C") --no-symbol-check \
+    --payload "$WORK/droid_lkm.ko" --payload-sha256 "$DROID_SHA"
+contains "droidspaces_ns is resident"
+
+CASE=usage-bad-for-backend
+run 2 --for-backend bogus
+
 CASE=gate7-fail-foreign-pidns
 : >"$R/proc/modules"
 ln -sf 'pid:[4026532245]' "$R/proc/self/ns/pid"
@@ -455,6 +476,7 @@ EOF
 # a fixed constant would reintroduce exactly the bug this case pins down.
 SPACE_MIB=$(df -Pm "$R/data" | awk 'NR==2{print $4}')
 if cc -O2 -fPIC -shared -o "$SHIM" "$WORK/shim-statvfs.c" -ldl 2>/dev/null; then
+    # shellcheck disable=SC2046
     OUT=$(LD_PRELOAD="$SHIM" "$BIN" $(base_args "$R" "$C") --no-symbol-check \
         --min-free-mib $((SPACE_MIB + 2)) 2>&1)
     RC=$?
@@ -466,6 +488,7 @@ if cc -O2 -fPIC -shared -o "$SHIM" "$WORK/shim-statvfs.c" -ldl 2>/dev/null; then
     # Sanity: with the shim gone the same threshold still fails with 18, but
     # for the plain "not enough free space" reason.  LD_PRELOAD is cleared
     # explicitly: the suite itself may have been started under a preload.
+    # shellcheck disable=SC2046
     OUT=$(env -u LD_PRELOAD "$BIN" $(base_args "$R" "$C") --no-symbol-check \
         --min-free-mib $((SPACE_MIB + 2)) 2>&1)
     RC=$?

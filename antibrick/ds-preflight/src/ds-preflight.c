@@ -411,6 +411,7 @@ static const char *g_release_override;
 static const char *g_symbols_file;
 static const char *g_payload;
 static const char *g_payload_sha;
+static const char *g_for_backend;
 static const char *g_data_dir = "/data";
 static const char *g_pidns_expect = "4026531836";
 static unsigned long long g_min_free_mib = 64;
@@ -863,6 +864,25 @@ static int gate_backend(void)
 		return DS_E_BACKEND;
 	}
 
+	{
+		int want_droid_lkm = 0;
+
+		if (g_for_backend) {
+			want_droid_lkm = (strcmp(g_for_backend, "droid_lkm") == 0);
+		} else if (g_payload) {
+			const char *base = strrchr(g_payload, '/');
+
+			base = base ? base + 1 : g_payload;
+			if (strncmp(base, "droid_lkm", 9) == 0)
+				want_droid_lkm = 1;
+		}
+		if (want_droid_lkm && droidspaces_ns) {
+			gate_set(6, "backend", "FAIL", DS_E_BACKEND,
+				 "droidspaces_ns is resident; two PID/IPC backends cannot coexist");
+			return DS_E_BACKEND;
+		}
+	}
+
 	/* Native PID namespaces already active: the prototype requires them absent. */
 	{
 		ssize_t n = readlink(rooted("/proc/self/ns/pid"), link,
@@ -994,6 +1014,7 @@ static void usage(FILE *out)
 "  --symbols FILE         read the import list from FILE instead of the build\n"
 "  --payload FILE         kernel module to hash\n"
 "  --payload-sha256 HEX   expected digest for --payload\n"
+"  --for-backend NAME     target backend: droidspaces_ns (default) or droid_lkm\n"
 "  --data-dir DIR         filesystem checked for free space (default /data)\n"
 "  --min-free-mib N       required free space (default 64)\n"
 "  --pidns-init-inode N   inode of the initial PID namespace\n"
@@ -1039,6 +1060,14 @@ static int parse_args(int argc, char **argv)
 			g_payload = v; g_cli_keys |= CLI_PAYLOAD; i++;
 		} else if (strcmp(a, "--payload-sha256") == 0 && v) {
 			g_payload_sha = v; g_cli_keys |= CLI_PAYLOAD_SHA; i++;
+		} else if (strcmp(a, "--for-backend") == 0 && v) {
+			if (strcmp(v, "droid_lkm") != 0 &&
+			    strcmp(v, "droidspaces_ns") != 0) {
+				fprintf(stderr, "ds-preflight: invalid --for-backend %s\n", v);
+				usage(stderr);
+				return DS_E_USAGE;
+			}
+			g_for_backend = v; i++;
 		} else if (strcmp(a, "--data-dir") == 0 && v) {
 			g_data_dir = v; g_cli_keys |= CLI_DATA_DIR; i++;
 		} else if (strcmp(a, "--min-free-mib") == 0 && v) {

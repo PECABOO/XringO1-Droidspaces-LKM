@@ -20,6 +20,12 @@ MODE_FILE=$MODDIR/mode
 
 ds_log "userns service start: kernel=$(uname -r)"
 
+# Locked-BL temp-root skips post-fs-data.sh; run the idempotent 6-gate ftun.ko
+# guard synchronously here before any LKM load or container netns creation.
+if [ -x "$MODDIR/bin/ds-ftun-guard" ]; then
+    sh "$MODDIR/bin/ds-ftun-guard" --unload --root "$ROOT" >>"$LOG" 2>&1 || true
+fi
+
 if ds_breaker_check; then
     ds_log 'userns service: breaker tripped, nothing will be loaded'
     exit 0

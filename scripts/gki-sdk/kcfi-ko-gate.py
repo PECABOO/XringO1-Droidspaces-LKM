@@ -16,6 +16,7 @@ import argparse
 import glob
 import json
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -25,20 +26,38 @@ sys.dont_write_bytecode = True
 SHT_SYMTAB = 2
 SHT_RELA = 4
 SHN_UNDEF = 0
+SHN_ABS = 0xFFF1
 STB_WEAK = 2
 
 EXPECTED_THIS_MODULE_SIZE = 0x680
 
 # Linux 6.18 arch/arm64/kernel/module.c::apply_relocate_add() 明确不支持的 GOT 重定位类型
+# 编号严格对齐 /usr/include/elf.h (IHI0056 AArch64 ELF ABI)
 FORBIDDEN_AARCH64_GOT_RELOCS = {
-    307: "R_AARCH64_MOVW_GOTOFF_G0",
-    308: "R_AARCH64_MOVW_GOTOFF_G0_NC",
-    309: "R_AARCH64_MOVW_GOTOFF_G1",
-    310: "R_AARCH64_MOVW_GOTOFF_G1_NC",
+    300: "R_AARCH64_MOVW_GOTOFF_G0",
+    301: "R_AARCH64_MOVW_GOTOFF_G0_NC",
+    302: "R_AARCH64_MOVW_GOTOFF_G1",
+    303: "R_AARCH64_MOVW_GOTOFF_G1_NC",
+    304: "R_AARCH64_MOVW_GOTOFF_G2",
+    305: "R_AARCH64_MOVW_GOTOFF_G2_NC",
+    306: "R_AARCH64_MOVW_GOTOFF_G3",
+    307: "R_AARCH64_GOTREL64",
+    308: "R_AARCH64_GOTREL32",
+    309: "R_AARCH64_GOT_LD_PREL19",
+    310: "R_AARCH64_LD64_GOTOFF_LO15",
     311: "R_AARCH64_ADR_GOT_PAGE",
     312: "R_AARCH64_LD64_GOT_LO12_NC",
-    313: "R_AARCH64_LD64_GOTLO15_NC",
-    314: "R_AARCH64_LD64_GOTPAGE_LO15",
+    313: "R_AARCH64_LD64_GOTPAGE_LO15",
+    515: "R_AARCH64_TLSGD_MOVW_G1",
+    516: "R_AARCH64_TLSGD_MOVW_G0_NC",
+    539: "R_AARCH64_TLSIE_MOVW_GOTTPREL_G1",
+    540: "R_AARCH64_TLSIE_MOVW_GOTTPREL_G0_NC",
+    541: "R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21",
+    542: "R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC",
+    543: "R_AARCH64_TLSIE_LD_GOTTPREL_PREL19",
+    565: "R_AARCH64_TLSDESC_OFF_G1",
+    566: "R_AARCH64_TLSDESC_OFF_G0_NC",
+    1025: "R_AARCH64_GLOB_DAT",
 }
 
 
@@ -84,7 +103,9 @@ def audit_one_ko(path, expect_size=EXPECTED_THIS_MODULE_SIZE):
 
     syms = []
     weak_undef = []
+    defined_syms = set()
     kcfi_refs = {}
+    kcfi_non_abs = []
     if symtab_idx is not None:
         st_sh = shdrs[symtab_idx]
         str_sh = shdrs[st_sh[6]]
@@ -99,10 +120,15 @@ def audit_one_ko(path, expect_size=EXPECTED_THIS_MODULE_SIZE):
             sname = cstr(strtab, st_name)
             bind = st_info >> 4
             syms.append((sname, bind, st_shndx, st_value))
+            if st_shndx != SHN_UNDEF and sname:
+                defined_syms.add(sname)
             if bind == STB_WEAK and st_shndx == SHN_UNDEF and sname:
                 weak_undef.append(sname)
             if sname.startswith("__kcfi_typeid_"):
-                kcfi_refs[sname] = st_value
+                if st_shndx == SHN_ABS:
+                    kcfi_refs[sname] = st_value
+                elif st_shndx != SHN_UNDEF:
+                    kcfi_non_abs.append({"symbol": sname, "shndx": st_shndx})
 
     total_relocs = 0
     got_relocs = []
@@ -139,6 +165,8 @@ def audit_one_ko(path, expect_size=EXPECTED_THIS_MODULE_SIZE):
         errors.append(f"forbidden ARM64 GOT relocations={len(got_relocs)}")
     if weak_undef:
         errors.append(f"weak undefined symbols={weak_undef}")
+    if kcfi_non_abs:
+        errors.append(f"non-SHN_ABS __kcfi_typeid_* symbols={len(kcfi_non_abs)}")
 
     return {
         "module": os.path.basename(path),
@@ -149,7 +177,9 @@ def audit_one_ko(path, expect_size=EXPECTED_THIS_MODULE_SIZE):
         "got_relocation_count": len(got_relocs),
         "got_relocations": got_relocs,
         "weak_undef_symbols": weak_undef,
+        "kcfi_non_abs_symbols": kcfi_non_abs,
         "kcfi_typeids": {k: f"0x{v:08x}" for k, v in sorted(kcfi_refs.items())},
+        "_defined_syms": defined_syms,
         "signed_pkcs7": b"~Module signature appended~" in blob,
         "errors": errors,
         "passed": len(errors) == 0,
@@ -157,11 +187,17 @@ def audit_one_ko(path, expect_size=EXPECTED_THIS_MODULE_SIZE):
 
 
 def load_vmlinux_kcfi(vmlinux_path):
-    p = subprocess.run(["nm", "--defined-only", vmlinux_path], capture_output=True, text=True, check=True)
+    nm_bin = (
+        os.environ.get("CROSS_NM")
+        or shutil.which("aarch64-linux-gnu-nm")
+        or shutil.which("llvm-nm")
+        or "nm"
+    )
+    p = subprocess.run([nm_bin, "--defined-only", vmlinux_path], capture_output=True, text=True, check=True)
     out = {}
     for ln in p.stdout.splitlines():
         cols = ln.split()
-        if len(cols) >= 3 and cols[2].startswith("__kcfi_typeid_"):
+        if len(cols) >= 3 and cols[1] == "A" and cols[2].startswith("__kcfi_typeid_"):
             out[cols[2]] = f"0x{int(cols[0], 16) & 0xFFFFFFFF:08x}"
     return out
 
@@ -188,14 +224,25 @@ def main(argv):
 
     for p in targets:
         res = audit_one_ko(p, expect_size=expect_sz)
+        defined_syms = res.pop("_defined_syms", set())
         if vmlinux_kcfi is not None:
             mismatches = []
+            missing = []
             for sym, val in res["kcfi_typeids"].items():
-                if sym in vmlinux_kcfi and vmlinux_kcfi[sym] != val:
-                    mismatches.append({"symbol": sym, "ko": val, "vmlinux": vmlinux_kcfi[sym]})
+                if sym in vmlinux_kcfi:
+                    if vmlinux_kcfi[sym] != val:
+                        mismatches.append({"symbol": sym, "ko": val, "vmlinux": vmlinux_kcfi[sym]})
+                else:
+                    base = sym[len("__kcfi_typeid_"):]
+                    if base not in defined_syms:
+                        missing.append(sym)
             res["kcfi_mismatches"] = mismatches
+            res["kcfi_missing_in_vmlinux"] = missing
             if mismatches:
                 res["errors"].append(f"KCFI typeid mismatches={len(mismatches)}")
+                res["passed"] = False
+            if missing:
+                res["errors"].append(f"KCFI typeid symbols missing from vmlinux={len(missing)}")
                 res["passed"] = False
         results.append(res)
         status = "PASS" if res["passed"] else "FAIL"

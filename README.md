@@ -44,6 +44,8 @@
 
 **选型**：不需要 `bwrap` / USER_NS、偏好最小 hook 面且开机即用 → 稳定档；需要真 USER_NS、`bwrap`、官方 Ubuntu 26.04 开箱即用 → 增强档。
 
+**Droidspaces `v7.6.0` 兼容性**：`v7.6.0` 默认仍可运行特权容器（`unprivileged=0`），**稳定档**适合此类最小侵入面场景（不启用 USER_NS）；如需开启 `v7.6.0` 非特权容器 / `USER_NS` 或 `bwrap` / systemd 259 原生 `PIDFD_GET_USER_NAMESPACE`，请使用**增强档**。如遇 `v7.6.0` 配套容器内的 systemd `233/RUNTIME_DIRECTORY` 问题，增强档已内核级根治，稳定档可使用随包 `bin/ds-fix-container-systemd`。
+
 ## 3. 防砖架构与关键修复
 
 **双级保护**：
@@ -51,6 +53,7 @@
 1. **`ds-preflight` 8 道预检闸门**（C 源码 `antibrick/ds-preflight/`）：内核 release / vermagic / 导入符号原型 / BTF / SELinux / `panic_on_warn` / `panic_on_oops` / 载荷 SHA-256 与空间 / 双后端互斥等；任一项失败即**不加载任何内核模块**并中止。稳定档安装期按既有策略跳过 Gate 7（不加载即可覆盖升级），开机加载前仍完整执行。
 2. **`ds-guard` 熔断哨兵**：`post-fs-data.sh` **零 `insmod`**，只检查上次开机 arm 是否确认；异常则写入 `disable` 熔断，避免二次变砖。`ds-guard reset` 可恢复。
 3. **三态 `action.sh`**：未激活→激活；已激活→只报状态不重复加载；已熔断→只报原因与恢复命令。全部脚本零 `reboot`，由打包器与单测双重断言。
+4. **6 道门禁 fail-closed `ftun.ko` 防护（`bin/ds-ftun-guard`）**：小米原厂 `ftun.ko`（`tcp-ulp-ftun`）在动态 `net_namespace` 销毁时存在全局 `ftun_statistics` `__percpu` 指针 UAF / double-free 内核 panic 风险（且一旦开机后已产生动态 `net_namespace`，**严禁**强行 `rmmod ftun`）。双档均内置幂等 6 门禁 `bin/ds-ftun-guard`（逐项校验 `/proc/modules`、`refcnt=0`/无持有者、全局唯一 `init_net`、`slabinfo net_namespace 0/0`、`ftun_stat` 7 项全 0、无运行中容器，任一未过即拒绝卸载）：常驻 KernelSU 在 `post-fs-data.sh` 阶段非致命执行，**锁 BL 临时 root** 在 `service.sh` 入口同步执行（早于 LKM 加载与容器启动），日志写入 `/data/adb/xring-o1-ds-lkm/ftun-guard.log`，与 `u2604_mali_host` / `xring_o1_ftun_fix` 共存时完全幂等安全。
 
 关键内核修复（`patches/0001`–`0006`，可 `-p1 -F0` 零 fuzz 应用）：`0001` 双后端互斥保护；`0002` userns 退出与 IPC 断言；`0003` 手动加载脚本修正；**`0004` kCFI typeid 感知 16 字节 `adrp` 桩**；**`0005` `css_rstat_flush` / `css_rstat_updated` NULL 防护**；**`0006` `ds_pidfd_ioctl()` 放行 `PIDFD_GET_USER_NAMESPACE`**。
 

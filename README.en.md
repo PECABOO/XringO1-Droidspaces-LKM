@@ -44,6 +44,8 @@ The stable tier uses a 4-piece set: `droid_lkm.ko` + `ds_devtmpfs.ko` + `ds_ip6t
 
 **Recommendation**: No `bwrap` / USER_NS needed and prefer the minimal 15-hook surface with boot-time auto-load → stable tier; real USER_NS, `bwrap`, and stock Ubuntu 26.04 out of the box → enhanced tier.
 
+**Droidspaces `v7.6.0` compatibility**: Privileged containers (`unprivileged=0`) work cleanly on the **stable tier** with minimal kernel hooks; for `v7.6.0` unprivileged / `USER_NS` containers, `bwrap`, or native systemd 259 `PIDFD_GET_USER_NAMESPACE` support, use the **enhanced tier**. For `233/RUNTIME_DIRECTORY` in systemd 259 containers, the enhanced tier fixes it in-kernel while the stable tier ships `bin/ds-fix-container-systemd`.
+
 ## 3. Antibrick Architecture & Key Fixes
 
 **Dual-level protection**:
@@ -51,6 +53,7 @@ The stable tier uses a 4-piece set: `droid_lkm.ko` + `ds_devtmpfs.ko` + `ds_ip6t
 1. **8 `ds-preflight` gates** (C sources in `antibrick/ds-preflight/`): kernel release / vermagic / import-symbol prototypes / BTF / SELinux / `panic_on_warn` / `panic_on_oops` / payload SHA-256 and space / single-backend mutual exclusion. Any failure **aborts without loading any kernel module**. The stable installer intentionally skips Gate 7 at install time (nothing is loaded, so over-the-top upgrades work); the boot-time load still enforces it.
 2. **`ds-guard` fuse sentinel**: `post-fs-data.sh` runs **zero `insmod`** and only checks whether the previous boot armed without confirmation; on anomaly it writes `disable` to trip the breaker and prevent a second brick. `ds-guard reset` recovers.
 3. **Tri-state `action.sh`**: inactive → activate; active → status only, never reload; tripped → report cause and recovery commands only. Zero `reboot` in every script, enforced by packager and unit-test assertions.
+4. **6-gate fail-closed `ftun.ko` guard (`bin/ds-ftun-guard`)**: Xiaomi's stock `ftun.ko` (`tcp-ulp-ftun`) has a per-netns global `ftun_statistics` `__percpu` UAF / double-free kernel panic whenever dynamic `net_namespace` instances are destroyed — and once any dynamic `net_namespace` exists since boot, unloading `ftun` is itself unsafe. Both tiers bundle the idempotent 6-gate `bin/ds-ftun-guard` (verifying `/proc/modules`, `refcnt=0` & empty holders, unique `init_net`, `slabinfo net_namespace` 0/0, all 7 `ftun_stat` counters == 0, and zero running containers; refuses to unload if any gate fails). It runs non-fatally in `post-fs-data.sh` (permanent KernelSU) and synchronously at the start of `service.sh` (locked-BL temp-root, before LKM loading or container start), logging to `/data/adb/xring-o1-ds-lkm/ftun-guard.log`, and is 100% idempotent alongside `u2604_mali_host` or `xring_o1_ftun_fix`.
 
 Key kernel fixes (`patches/0001`–`0006`, applying cleanly with `-p1 -F0`): `0001` dual-backend mutual exclusion; `0002` userns exit guard and IPC assertion; `0003` manual load script fix; **`0004` kCFI typeid-aware 16-byte `adrp` stub**; **`0005` `css_rstat_flush` / `css_rstat_updated` NULL guard**; **`0006` `ds_pidfd_ioctl()` passes `PIDFD_GET_USER_NAMESPACE`**.
 
