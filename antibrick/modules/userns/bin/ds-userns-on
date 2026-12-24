@@ -13,8 +13,19 @@
 #   4. the sentinel is armed and synced before the loader is called
 #   5. every payload is verified resident before the sentinel is confirmed
 #
-# v1.2.1 loads the full five-module set, in the order that was verified on the
-# stock boot_b + v35 device (see the M2 report, section 11):
+# Three entry states decide how the USER_NS core gets activated:
+#
+#   standby   service.sh left the payload resident in L0 (mode=standby):
+#             write 1 to /sys/module/droidspaces_ns/parameters/activate and
+#             let the kernel install the hooks against its already resolved
+#             symbol table (about half a second instead of the 15 s KallRecon
+#             scan plus insmod).
+#   absent    no payload resident: traditional insmod activate=1.
+#   other     failed / legacy payload: it has no hooks installed, so unload
+#             it first, then take the traditional path.
+#
+# The four companion payloads are then loaded in the order that was verified
+# on the stock boot_b + v35 device (see the M2 report, section 11):
 #
 #   droidspaces_ns   USER_NS core (activate=1)
 #   ds_xt_addrtype   Docker legacy addrtype
@@ -74,8 +85,23 @@ if ds_is_loaded droid_lkm; then
     die 'droid_lkm is still resident; disable the stable module and restart before activating USER_NS'
 fi
 
+# USER_NS core: absent, L0 standby (promotable in place) or already active.
+# Only the first two may continue.
+NS_STATE=absent
 if ds_is_loaded droidspaces_ns; then
-    die 'droidspaces_ns is already resident'
+    NS_STATE=$(ds_ns_state)
+    case "$NS_STATE" in
+    standby) ;;
+    Y | active)
+        die "droidspaces_ns is already resident and active (state=$NS_STATE)"
+        ;;
+    *)
+        say "droidspaces_ns is resident but not promotable (state=$NS_STATE); unloading the hook-free payload first"
+        ds_ns_rmmod ||
+            die 'droidspaces_ns is resident, not promotable and could not be unloaded (is it active?)'
+        NS_STATE=absent
+        ;;
+    esac
 fi
 
 [ -x "$PREFLIGHT" ] || die 'ds-preflight is missing'
@@ -126,10 +152,21 @@ load_one() {
     return 1
 }
 
-load_one 'USER_NS payload (activate=1 userns_device_test=1)' \
-    "$MODDIR/kernel/droidspaces-ns-o1-fuse-pidref-v35-current.ko" droidspaces_ns \
-    activate=1 userns_device_test=1 ||
-    die 'USER_NS payload failed to load; sentinel stays armed'
+if [ "$NS_STATE" = standby ]; then
+    say 'promoting the standby USER_NS payload in place (no second KallRecon scan)'
+    ds_ns_promote_write || die 'writing activate=1 was refused; sentinel stays armed'
+    _ns_state=$(ds_ns_state)
+    _ns_ref=$(ds_module_refcount droidspaces_ns)
+    if [ "$_ns_state" != active ] || [ -z "$_ns_ref" ] || [ "$_ns_ref" -lt 1 ]; then
+        die "in-place promotion did not take effect (state=${_ns_state:-?} refcount=${_ns_ref:-?}); sentinel stays armed"
+    fi
+    say "USER_NS payload promoted to L1 in place (state=$_ns_state, module pinned, refcount=$_ns_ref)"
+else
+    load_one 'USER_NS payload (activate=1 userns_device_test=1)' \
+        "$MODDIR/kernel/droidspaces-ns-o1-fuse-pidref-v35-current.ko" droidspaces_ns \
+        activate=1 userns_device_test=1 ||
+        die 'USER_NS payload failed to load; sentinel stays armed'
+fi
 
 load_one 'ds_xt_addrtype' \
     "$MODDIR/kernel/ds_xt_addrtype-kallrecon-g284-diag.ko" ds_xt_addrtype ||

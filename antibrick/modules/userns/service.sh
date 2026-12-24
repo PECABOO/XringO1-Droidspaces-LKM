@@ -8,6 +8,15 @@
 # preflight, then unload it again immediately.  No hook is installed, no
 # namespace is created, and nothing stays resident.  Real activation is an
 # explicit operator action: ds-userns-on.
+#
+# mode=standby (opt-in) keeps that L0 payload resident after the preflight
+# instead of unloading it.  It still has zero hooks installed and remains
+# rmmod-safe, but its symbol table and every validated hook entry stay in
+# memory, so ds-userns-on can promote it to L1 by writing 1 to
+# /sys/module/droidspaces_ns/parameters/activate: no second 15 s KallRecon
+# scan, no rmmod/insmod cycle.  The sentinel rules are unchanged: the L0
+# load is armed/confirmed by this script, the promotion is armed/confirmed
+# by ds-userns-on.
 
 MODDIR=${0%/*}
 . "$MODDIR/common.sh"
@@ -41,7 +50,7 @@ if [ -f "$MODE_FILE" ]; then
     MODE=$(cat "$MODE_FILE" 2>/dev/null)
 fi
 case "$MODE" in
-l0 | off) ;;
+l0 | off | standby) ;;
 *)
     ds_log "userns service: unknown mode '$MODE', falling back to l0"
     MODE=l0
@@ -69,11 +78,35 @@ if [ -f "$MODDIR/disable" ]; then
     exit 0
 fi
 
-# Soft restart: the payload is already resident, do not touch it again.
+# Soft restart or a leftover from an earlier load: inspect the kernel-side
+# state before deciding.  Only an active payload is left alone; anything
+# else is an L0 payload with zero hooks, which the kernel still lets us
+# unload (the pinned L1 module refuses rmmod with EBUSY).
 if [ -d "$ROOT/sys/module/droidspaces_ns" ]; then
-    ds_log 'userns service: droidspaces_ns already resident, idempotent skip'
-    ds_status_active
-    exit 0
+    NS_STATE=$(ds_ns_state)
+    case "$NS_STATE" in
+    Y | active)
+        ds_log "userns service: droidspaces_ns already active (state=$NS_STATE), idempotent skip"
+        ds_status_active
+        exit 0
+        ;;
+    standby)
+        if [ "$MODE" = standby ]; then
+            ds_log 'userns service: droidspaces_ns already in L0 standby, idempotent skip'
+            ds_status_standby
+            exit 0
+        fi
+        ds_log 'userns service: leftover L0 standby payload in mode=l0; unloading it'
+        ;;
+    *)
+        ds_log "userns service: resident droidspaces_ns in state=$NS_STATE is not promotable; unloading it"
+        ;;
+    esac
+    if ! ds_ns_rmmod; then
+        ds_log 'userns service: resident droidspaces_ns could not be unloaded; leaving everything alone'
+        ds_status '[已拦截] 驻留的 droidspaces_ns 无法卸载（可能已激活）。本次开机不做任何加载。'
+        exit 1
+    fi
 fi
 
 if ! ds_lock_acquire; then
@@ -133,6 +166,19 @@ if [ "$load_rc" -ne 0 ] || ! ds_is_loaded droidspaces_ns; then
 fi
 
 ds_log 'userns service: L0 preflight load succeeded, unloading'
+
+if [ "$MODE" = standby ]; then
+    NS_STATE=$(ds_ns_state)
+    if [ "$NS_STATE" = standby ]; then
+        ds_guard_bump ok_seq || ds_log 'userns service: cannot confirm the sentinel'
+        sync
+        ds_status_standby
+        ds_log 'userns service: L0 standby active, payload stays resident for in-place promotion'
+        exit 0
+    fi
+    ds_log "userns service: mode=standby but the payload reports state=$NS_STATE; falling back to the L0 unload"
+fi
+
 rmmod droidspaces_ns >>"$LOG" 2>&1 || ds_log 'userns service: rmmod reported an error'
 
 if ds_is_loaded droidspaces_ns; then

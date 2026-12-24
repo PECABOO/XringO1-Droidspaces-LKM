@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #define pr_fmt(fmt) "droidspaces_ns: " fmt
 #include <linux/module.h>
+#include <linux/capability.h>
+#include <linux/kstrtox.h>
+#include <linux/mutex.h>
 #include <linux/utsname.h>
 #include <linux/of.h>
 #include "core.h"
@@ -12,14 +15,172 @@
 #include "../userns/live.h"
 #endif
 
-static bool activate;
-module_param(activate, bool, 0400);
-MODULE_PARM_DESC(activate, "Install experimental hooks on the validated target kernel");
 #ifdef DS_USERNS_LIVE
 static bool hardware_preflight_only;
 extern int ds_userns_reboot_kprobe_preflight(void);
 extern int ds_userns_fuse_ref_preflight(void);
 #endif
+
+/*
+ * L0 -> L1 in-place promotion.
+ *
+ * insmod activate=0 userns_device_test=1 (L0 standby) resolves and validates
+ * every hook entry, runs the user-namespace, FUSE and kprobe preflights and
+ * then stays resident without patching a single byte.  The 15 s KallRecon
+ * discovery and the whole entry preflight are already done at that point.
+ * Writing 1 to /sys/module/droidspaces_ns/parameters/activate (0600, root
+ * only) then runs the remaining L1 steps against the in-memory symbol
+ * table: re-validate every entry against the live kernel text, initialise
+ * the PID/IPC backends, run the core selftests and install the hooks in one
+ * stop_machine transaction.  No second scan, no rmmod/insmod cycle.
+ *
+ * Failure handling is fail-closed: the backends are torn down again, the
+ * state latches to "failed" and the module stays unloadable, so the
+ * operator path falls back to the traditional insmod activate=1.  The
+ * module refcount is held for the whole callback so rmmod cannot race it.
+ */
+enum ds_activation_state {
+	DS_ACT_STANDBY,		/* L0: preflight passed, nothing patched */
+	DS_ACT_ACTIVE,		/* L1: hooks installed, pinned until reboot */
+	DS_ACT_FAILED,		/* promotion rolled back; still unloadable */
+};
+static enum ds_activation_state ds_activation;
+static DEFINE_MUTEX(ds_activation_lock);
+static bool ds_module_ready;
+static bool ds_l1_backends_ready;
+static bool activate;
+
+static int ds_promote_locked(void)
+{
+	int ret;
+
+	switch (ds_activation) {
+	case DS_ACT_ACTIVE:
+		return -EALREADY;
+	case DS_ACT_FAILED:
+		return -EPERM;
+	default:
+		break;
+	}
+	/* Another module may have claimed a prologue since the L0 preflight:
+	 * resolve and validate every entry again against the live text.  This
+	 * is an in-memory table walk, not a second KallRecon scan. */
+	ret = ds_hooks_prepare();
+	if (ret) {
+		pr_err("promotion: entry revalidation failed: %d\n", ret);
+		goto fail;
+	}
+	if (!ds_l1_backends_ready) {
+		ret = ds_pid_init();
+		if (ret) {
+			pr_err("promotion: PID namespace subsystem initialization failed: %d\n", ret);
+			goto fail;
+		}
+		ret = ds_ipc_backend_init();
+		if (ret) {
+			pr_err("promotion: IPC namespace subsystem initialization failed: %d\n", ret);
+			ds_pid_exit();
+			goto fail;
+		}
+		ret = ds_port_selftest();
+		if (ret) {
+			pr_err("promotion: PID/IPC subsystem selftest failed: %d\n", ret);
+			ds_ipc_backend_exit();
+			ds_ipc_flush();
+			ds_pid_exit();
+			goto fail;
+		}
+		ds_l1_backends_ready = true;
+	}
+	/* Pins the module itself on success and undoes that on failure. */
+	ret = ds_hooks_install();
+	if (ret) {
+		pr_err("promotion: namespace hook activation failed: %d\n", ret);
+		ds_ipc_backend_exit();
+		ds_ipc_flush();
+		ds_pid_exit();
+		ds_l1_backends_ready = false;
+		goto fail;
+	}
+	ds_activation = DS_ACT_ACTIVE;
+#ifdef DS_USERNS_LIVE
+	hardware_preflight_only = false;
+#endif
+	pr_info("L0 standby promoted to L1 in place; experimental namespace hooks active; module stays pinned until reboot\n");
+	return 0;
+
+fail:
+	ds_activation = DS_ACT_FAILED;
+	return ret;
+}
+
+static int ds_promote(void)
+{
+	int ret;
+
+	mutex_lock(&ds_activation_lock);
+	/* Held across the whole callback: delete_module() sees a non-zero
+	 * refcount and refuses with -EBUSY, and a module that is already going
+	 * away is not promoted. */
+	if (!try_module_get(THIS_MODULE)) {
+		mutex_unlock(&ds_activation_lock);
+		return -ENODEV;
+	}
+	ret = ds_promote_locked();
+	module_put(THIS_MODULE);
+	mutex_unlock(&ds_activation_lock);
+	return ret;
+}
+
+static int activate_set(const char *value, const struct kernel_param *param)
+{
+	bool want = true;
+	int ret;
+
+	(void)param;
+	if (value) {
+		ret = kstrtobool(value, &want);
+		if (ret)
+			return ret;
+	}
+	/* Command line at insmod time: keep the traditional init path. */
+	if (!READ_ONCE(ds_module_ready)) {
+		activate = want;
+		return 0;
+	}
+	if (!capable(CAP_SYS_MODULE))
+		return -EPERM;
+	if (!want)
+		return -EPERM;		/* an active module is pinned until reboot */
+	return ds_promote();
+}
+
+static int activate_get(char *buffer, const struct kernel_param *param)
+{
+	const char *state = "standby";
+
+	(void)param;
+	switch (READ_ONCE(ds_activation)) {
+	case DS_ACT_ACTIVE:
+		state = "active";
+		break;
+	case DS_ACT_FAILED:
+		state = "failed";
+		break;
+	default:
+		break;
+	}
+	return scnprintf(buffer, PAGE_SIZE, "%s\n", state);
+}
+
+static const struct kernel_param_ops activate_ops = {
+	.flags = KERNEL_PARAM_OPS_FL_NOARG,
+	.set = activate_set,
+	.get = activate_get,
+};
+module_param_cb(activate, &activate_ops, NULL, 0600);
+MODULE_PARM_DESC(activate,
+	"L0->L1 in-place promotion: 'standby' (nothing patched, rmmod-safe), 'active' (hooks installed, pinned), 'failed' (promotion rolled back); write 1 to install hooks without a second KallRecon scan");
 
 static int live_count_get(char *buffer, const struct kernel_param *param)
 {
@@ -174,7 +335,8 @@ static int __init ds_port_init(void)
 		if (ret)
 			goto fail_userns_proc;
 		hardware_preflight_only = true;
-		pr_info("hardware preflight passed; no kernel entries or namespaces activated\n");
+		ds_module_ready = true;
+		pr_info("hardware preflight passed; no kernel entries or namespaces activated; L0 standby: write 1 to /sys/module/droidspaces_ns/parameters/activate to promote in place\n");
 		return 0;
 	}
 #endif
@@ -209,6 +371,7 @@ static int __init ds_port_init(void)
 		return ret;
 #endif
 	}
+	ds_l1_backends_ready = true;
 	if (activate) {
 		pr_info("activation requested after PID/IPC selftests\n");
 		ret = ds_hooks_install();
@@ -223,8 +386,11 @@ static int __init ds_port_init(void)
 			return ret;
 #endif
 		}
+		ds_activation = DS_ACT_ACTIVE;
+		ds_module_ready = true;
 		pr_info("experimental namespace hooks active; module stays pinned until reboot\n");
 	} else {
+		ds_module_ready = true;
 		pr_info("namespace core selftests passed; syscall hooks are not installed\n");
 	}
 	return 0;
@@ -249,9 +415,12 @@ static void __exit ds_port_exit(void)
 		return;
 	}
 #endif
-	ds_ipc_backend_exit();
-	ds_ipc_flush();
-	ds_pid_exit();
+	/* A promotion that rolled back already tore the backends down. */
+	if (ds_l1_backends_ready) {
+		ds_ipc_backend_exit();
+		ds_ipc_flush();
+		ds_pid_exit();
+	}
 #ifdef DS_USERNS_LIVE
 	ds_userns_proc_cleanup();
 	ds_userns_core_drain();

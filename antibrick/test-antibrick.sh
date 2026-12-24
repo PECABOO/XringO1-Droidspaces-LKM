@@ -12,6 +12,12 @@
 #   5. soft restart           -> payload already resident, idempotent skip
 #   6. userns L0 preflight    -> activate=0 load then immediate unload
 #   7. userns L1 activation   -> five payloads, status.txt refreshed, no stub
+#   6d. userns L0 standby      -> activate=0 stays resident; ds-userns-on
+#                               promotes it in place (no second insmod);
+#                               kernel rejection / legacy / failed fall back
+#   6d. userns L0 standby      -> activate=0 stays resident; ds-userns-on
+#                               promotes it in place (no second insmod),
+#                               kernel rejection / legacy / failed fall back
 #
 # SPDX-License-Identifier: GPL-2.0-only
 set -u
@@ -99,8 +105,27 @@ case "$name" in
 droidspaces-ns-o1-fuse-pidref-v35-current) name=droidspaces_ns ;;
 ds_xt_addrtype-kallrecon-g284-diag) name=ds_xt_addrtype ;;
 esac
-printf '%s 1234 0 - Live 0x0\n' "$name" >>"$DS_MOCK_ROOT/proc/modules"
+# The T55 payload exposes /sys/module/droidspaces_ns/parameters/activate:
+#   insmod activate=1            -> active, pinned by the kernel (refcount 1)
+#   insmod activate=0 (default)  -> standby (hook-free, refcount 0)
+#   DS_FAKE_NS_LEGACY=1          -> older payload: plain bool param "N"
+#   DS_FAKE_NS_STATE=<word>      -> force the reported state
+ref=0
+state=
+if [ "$name" = droidspaces_ns ]; then
+    case " $* " in
+    *" activate=1 "*) state=active; ref=1 ;;
+    *) if [ "${DS_FAKE_NS_LEGACY:-0}" = 1 ]; then state=N; else state=standby; fi ;;
+    esac
+state=${DS_FAKE_NS_STATE:-$state}
+fi
+# Real layout: "name SIZE [users,] REFCOUNT|- Live 0xADDR" (size in field 2).
+printf '%s 1234 %s Live 0x0\n' "$name" "$( [ "$ref" -ge 1 ] && echo "$ref" || echo '-' )" >>"$DS_MOCK_ROOT/proc/modules"
 mkdir -p "$DS_MOCK_ROOT/sys/module/$name"
+if [ -n "$state" ]; then
+    mkdir -p "$DS_MOCK_ROOT/sys/module/$name/parameters"
+    printf '%s\n' "$state" >"$DS_MOCK_ROOT/sys/module/$name/parameters/activate"
+fi
 exit 0
 KSUD
     chmod +x "$MOCK/data/adb/ksud"
@@ -108,9 +133,16 @@ KSUD
     cat >"$MOCK/bin/rmmod" <<'RMMOD'
 #!/bin/sh
 name=$1
+# Like the kernel, refuse to unload a pinned module (refcount >= 1).
+ref=$(awk -v n="$name" '$1 == n { for (i = 3; i < NF; i++) { if ($i == "-") { print 0; exit } if ($i ~ /^[0-9]+$/) { print $i; exit } } print 0 }' \
+    "$DS_MOCK_ROOT/proc/modules" 2>/dev/null)
+if [ "${ref:-0}" -ge 1 ] 2>/dev/null; then
+    echo "rmmod: $name: refcount $ref, module is pinned" >&2
+    exit 1
+fi
 grep -v "^$name " "$DS_MOCK_ROOT/proc/modules" >"$DS_MOCK_ROOT/proc/modules.new" 2>/dev/null
 mv "$DS_MOCK_ROOT/proc/modules.new" "$DS_MOCK_ROOT/proc/modules"
-rmdir "$DS_MOCK_ROOT/sys/module/$name" 2>/dev/null
+rm -rf "$DS_MOCK_ROOT/sys/module/$name"
 exit 0
 RMMOD
     chmod +x "$MOCK/bin/rmmod"
@@ -182,6 +214,34 @@ stage_module() {
         done
         sed -i "s/$_want/$_new/g" "${_targets[@]}"
     done <"$_sums"
+
+    # T55: ds_ns_promote_write() is the only kernel-interface primitive of
+    # the in-place promotion.  The PC simulation replaces it with a mock
+    # that flips the mock state the way the real sysfs callback would.
+    #   accept (default)  promotion succeeds: state=active, module pinned
+    #   reject            the kernel callback refuses: state=failed, error
+    #   noop              the write is accepted but nothing happens (a
+    #                     payload without the callback): ds-userns-on must
+    #                     detect this from the state/refcount and refuse
+    if [ -n "${DS_MOCK_PROMOTE:-}" ]; then
+        cat >>"$MOD/common.sh" <<'PROMOTE'
+# --- PC simulation stand-in for the kernel sysfs callback ---
+ds_ns_promote_write() {
+    printf '1\n' >"$ROOT/sys/module/droidspaces_ns/parameters/activate" 2>/dev/null || return 1
+    case "${DS_MOCK_PROMOTE:-}" in
+    reject)
+        printf 'failed\n' >"$ROOT/sys/module/droidspaces_ns/parameters/activate"
+        return 1
+        ;;
+    noop)
+        return 0
+        ;;
+    esac
+    printf 'active\n' >"$ROOT/sys/module/droidspaces_ns/parameters/activate"
+    sed -i 's/^\(droidspaces_ns [0-9][0-9]* \)- /\11 /' "$ROOT/proc/modules"
+}
+PROMOTE
+    fi
 }
 
 run_script() { # run_script <script> [args...]
@@ -354,12 +414,17 @@ expect_eq "$order" \
     "droidspaces-ns-o1-fuse-pidref-v35-current.ko ds_xt_addrtype-kallrecon-g284-diag.ko ds_ip6table_nat.ko ds_devtmpfs.ko ds_macvlan.ko "
 
 CASE=userns-soft-restart-idempotent
-: >"$MOCK/proc/modules"
-mkdir -p "$MOCK/sys/module/droidspaces_ns"
+# A soft restart keeps the activated payload (pinned, reports "active").
+printf 'droidspaces_ns 1234 1 - Live 0x0\n' >"$MOCK/proc/modules"
+rm -rf "$MOCK/sys/module"
+mkdir -p "$MOCK/sys/module/droidspaces_ns/parameters"
+printf 'active\n' >"$MOCK/sys/module/droidspaces_ns/parameters/activate"
+before_insmod=$(grep -c 'insmod' "$MOD/load.log" 2>/dev/null || true)
 run_script "$MOD/service.sh" >"$WORK/15.out" 2>&1
 expect_eq "$?" 0
-check "idempotent skip logged" grep -q 'already resident, idempotent skip' "$MOD/load.log"
-check "nothing reloaded" test ! -s "$MOCK/proc/modules"
+check "idempotent skip logged" bash -c "grep -q 'already active' '$MOD/load.log' && grep -q 'idempotent skip' '$MOD/load.log'"
+expect_eq "$(grep -c 'insmod' "$MOD/load.log" 2>/dev/null || true)" "$before_insmod"
+check "the pinned payload is still resident" grep -q '^droidspaces_ns ' "$MOCK/proc/modules"
 check "status.txt stays activated after a soft restart" grep -q '\[已激活\]' "$MOD/status.txt"
 
 CASE=userns-sepolicy-boundary
@@ -370,6 +435,202 @@ check "opt-in rule is documented" grep -q 'allow shell self:user_namespace creat
 CASE=userns-payload-set
 expect_eq "$(ls "$MOD/kernel"/*.ko | wc -l | tr -d ' ')" 5
 check "kernel/SHA256SUMS covers five payloads" test "$(grep -c . "$MOD/kernel/SHA256SUMS")" -eq 5
+
+# ---------------------------------------------------------------------------
+# 6d. T55: L0 standby + in-place L0 -> L1 promotion
+#
+# mode=standby keeps the hook-free activate=0 payload resident after the L0
+# preflight.  ds-userns-on then writes 1 to the sysfs parameter instead of
+# running rmmod + insmod activate=1 (which would repeat the 15 s KallRecon
+# scan).  The sentinel brackets the promotion exactly like a load: armed
+# before the write, confirmed only after the kernel reports "active" and a
+# pinned module.  Every other resident state (failed / legacy) falls back to
+# the traditional path.
+# ---------------------------------------------------------------------------
+ns_state() { tr -d ' \t\r\n' <"$MOCK/sys/module/droidspaces_ns/parameters/activate" 2>/dev/null; echo; }
+ns_ref() { awk '$1=="droidspaces_ns"{for(i=3;i<NF;i++){if($i=="-"){print 0;exit}if($i~/^[0-9]+$/){print $i;exit}}print 0}' "$MOCK/proc/modules"; }
+
+CASE=userns-standby-boot
+new_mock
+DS_MOCK_PROMOTE=accept stage_module userns
+printf 'standby\n' >"$MOD/mode"
+run_script "$MOD/service.sh" >"$WORK/25.out" 2>&1
+expect_eq "$?" 0
+check "standby payload stays resident" grep -q '^droidspaces_ns ' "$MOCK/proc/modules"
+check "nothing else was loaded" test "$(wc -l <"$MOCK/proc/modules")" -eq 1
+expect_eq "$(ns_state)" standby
+expect_eq "$(ns_ref)" 0
+expect_eq "$(seq_of armed_seq)" 1
+expect_eq "$(seq_of ok_seq)" 1
+check "L0 load used activate=0" grep -q 'activate=0 userns_device_test=1' "$MOD/load.log"
+check "standby logged" grep -q 'L0 standby active, payload stays resident' "$MOD/load.log"
+check "status.txt says standby" grep -q '\[待命\]' "$MOD/status.txt"
+check "status.txt does not claim activation" bash -c "! grep -q '已激活' '$MOD/status.txt'"
+check "no disable file" test ! -f "$MOD/disable"
+
+CASE=userns-standby-soft-restart
+run_script "$MOD/service.sh" >"$WORK/26.out" 2>&1
+expect_eq "$?" 0
+check "standby skip logged" grep -q 'already in L0 standby, idempotent skip' "$MOD/load.log"
+expect_eq "$(ns_state)" standby
+expect_eq "$(seq_of armed_seq)" 1
+expect_eq "$(seq_of ok_seq)" 1
+check "status.txt still standby" grep -q '\[待命\]' "$MOD/status.txt"
+
+CASE=userns-on-promotes-in-place
+printf 'disabled\n' >"$MOCK/data/adb/modules/xring_o1_droidspaces/disable"
+before_insmod=$(grep -c 'insmod ' "$MOD/load.log" 2>/dev/null || true)
+run_script "$MOD/bin/ds-userns-on" >"$WORK/27.out" 2>&1
+expect_eq "$?" 0
+check "promotion logged" grep -q 'promoting the standby USER_NS payload in place' "$WORK/27.out"
+check "kernel reports active" test "$(ns_state)" = active
+check "promoted payload is pinned (refcount 1)" test "$(ns_ref)" = 1
+for m in droidspaces_ns ds_xt_addrtype ds_ip6table_nat ds_devtmpfs ds_macvlan; do
+    check "$m resident" grep -q "^$m " "$MOCK/proc/modules"
+done
+# The four companions are insmod'ed; the USER_NS core is NOT re-insmod'ed.
+expect_eq "$(grep -c 'insmod ' "$MOD/load.log" 2>/dev/null || true)" "$((before_insmod + 4))"
+check "USER_NS core was not insmod'ed again" \
+    bash -c "! tail -n 20 '$MOD/load.log' | grep -q 'insmod .*droidspaces-ns'"
+check "no activate=1 insmod this run" \
+    bash -c "! tail -n 20 '$MOD/load.log' | grep -q 'activate=1 userns_device_test=1'"
+expect_eq "$(seq_of armed_seq)" 2
+expect_eq "$(seq_of ok_seq)" 2
+check "status.txt says activated" grep -q '\[已激活\]' "$MOD/status.txt"
+check "status.txt counts 5/5" grep -q '5/5' "$MOD/status.txt"
+
+CASE=userns-on-promote-kernel-rejects
+new_mock
+DS_MOCK_PROMOTE=reject stage_module userns
+printf 'disabled\n' >"$MOCK/data/adb/modules/xring_o1_droidspaces/disable"
+printf 'standby\n' >"$MOD/mode"
+run_script "$MOD/service.sh" >"$WORK/28.out" 2>&1
+expect_eq "$?" 0
+expect_eq "$(ns_state)" standby
+DS_MOCK_PROMOTE=reject run_script "$MOD/bin/ds-userns-on" >"$WORK/29.out" 2>&1; rc=$?
+check "activation fails when the kernel refuses" test "$rc" -ne 0
+check "the refusal is reported" grep -q 'writing activate=1 was refused; sentinel stays armed' "$WORK/29.out"
+expect_eq "$(ns_state)" failed
+check "no companion payload was loaded after the refusal" test "$(wc -l <"$MOCK/proc/modules")" -eq 1
+check "sentinel stays armed (armed > ok)" test "$(seq_of armed_seq)" -gt "$(seq_of ok_seq)"
+check "status.txt does not claim activation" bash -c "! grep -q '已激活' '$MOD/status.txt'"
+check "no disable file (service cannot decide)" test ! -f "$MOD/disable"
+
+CASE=userns-on-promote-noop-detected
+new_mock
+DS_MOCK_PROMOTE=noop stage_module userns
+printf 'disabled\n' >"$MOCK/data/adb/modules/xring_o1_droidspaces/disable"
+printf 'standby\n' >"$MOD/mode"
+run_script "$MOD/service.sh" >"$WORK/30.out" 2>&1
+expect_eq "$?" 0
+DS_MOCK_PROMOTE=noop run_script "$MOD/bin/ds-userns-on" >"$WORK/31.out" 2>&1; rc=$?
+check "a write that changes nothing is not mistaken for success" test "$rc" -ne 0
+check "the no-op is reported" grep -q 'did not take effect' "$WORK/31.out"
+check "no companion payload was loaded" test "$(wc -l <"$MOCK/proc/modules")" -eq 1
+check "sentinel stays armed (armed > ok)" test "$(seq_of armed_seq)" -gt "$(seq_of ok_seq)"
+
+CASE=userns-standby-legacy-payload-unloads
+# An older payload reports a plain bool; mode=standby cannot keep it, so
+# service.sh must fall back to the L0 unload instead of pretending.
+new_mock
+DS_FAKE_NS_LEGACY=1 stage_module userns
+printf 'standby\n' >"$MOD/mode"
+DS_FAKE_NS_LEGACY=1 run_script "$MOD/service.sh" >"$WORK/32.out" 2>&1
+expect_eq "$?" 0
+check "legacy payload was unloaded" test ! -s "$MOCK/proc/modules"
+check "fallback logged" grep -q 'mode=standby but the payload reports state=N' "$MOD/load.log"
+expect_eq "$(seq_of armed_seq)" 1
+expect_eq "$(seq_of ok_seq)" 1
+
+CASE=userns-on-legacy-fallback
+# Legacy L0 payload resident: not promotable, hook-free -> unload, then the
+# traditional insmod activate=1 path.
+new_mock
+DS_MOCK_PROMOTE=accept stage_module userns
+printf 'disabled\n' >"$MOCK/data/adb/modules/xring_o1_droidspaces/disable"
+printf 'droidspaces_ns 1234 0 - Live 0x0\n' >"$MOCK/proc/modules"
+mkdir -p "$MOCK/sys/module/droidspaces_ns/parameters"
+printf 'N\n' >"$MOCK/sys/module/droidspaces_ns/parameters/activate"
+run_script "$MOD/bin/ds-userns-on" >"$WORK/33.out" 2>&1
+expect_eq "$?" 0
+check "legacy payload was unloaded first" grep -q 'not promotable (state=N)' "$WORK/33.out"
+check "traditional activate=1 path taken" grep -q 'insmod .*droidspaces-ns.*activate=1 userns_device_test=1' "$MOD/load.log"
+for m in droidspaces_ns ds_xt_addrtype ds_ip6table_nat ds_devtmpfs ds_macvlan; do
+    check "$m resident" grep -q "^$m " "$MOCK/proc/modules"
+done
+expect_eq "$(seq_of armed_seq)" 1
+expect_eq "$(seq_of ok_seq)" 1
+check "status.txt says activated" grep -q '\[已激活\]' "$MOD/status.txt"
+
+CASE=userns-on-failed-fallback
+new_mock
+DS_MOCK_PROMOTE=accept stage_module userns
+printf 'disabled\n' >"$MOCK/data/adb/modules/xring_o1_droidspaces/disable"
+printf 'droidspaces_ns 1234 0 - Live 0x0\n' >"$MOCK/proc/modules"
+mkdir -p "$MOCK/sys/module/droidspaces_ns/parameters"
+printf 'failed\n' >"$MOCK/sys/module/droidspaces_ns/parameters/activate"
+run_script "$MOD/bin/ds-userns-on" >"$WORK/34.out" 2>&1
+expect_eq "$?" 0
+check "failed payload was unloaded first" grep -q 'not promotable (state=failed)' "$WORK/34.out"
+check "traditional activate=1 path taken" grep -q 'activate=1 userns_device_test=1' "$MOD/load.log"
+expect_eq "$(ns_state)" active
+expect_eq "$(seq_of armed_seq)" 1
+expect_eq "$(seq_of ok_seq)" 1
+
+CASE=userns-on-already-active
+new_mock
+DS_MOCK_PROMOTE=accept stage_module userns
+printf 'disabled\n' >"$MOCK/data/adb/modules/xring_o1_droidspaces/disable"
+printf 'droidspaces_ns 1234 1 - Live 0x0\n' >"$MOCK/proc/modules"
+mkdir -p "$MOCK/sys/module/droidspaces_ns/parameters"
+printf 'active\n' >"$MOCK/sys/module/droidspaces_ns/parameters/activate"
+run_script "$MOD/bin/ds-userns-on" >"$WORK/35.out" 2>&1; rc=$?
+check "refuses when already active" test "$rc" -ne 0
+check "explains the state" grep -q 'already resident and active' "$WORK/35.out"
+check "the pinned payload was not touched" test "$(ns_state)" = active
+check "nothing was loaded" test "$(wc -l <"$MOCK/proc/modules")" -eq 1
+check "the sentinel was never armed" bash -c "[ ! -f '$MOCK/data/adb/ds_guard/armed_seq' ] || [ \"\$(cat '$MOCK/data/adb/ds_guard/armed_seq')\" = 0 ]"
+check "no loader call was made" bash -c "! grep -q 'insmod ' '$MOD/load.log'"
+
+CASE=userns-l0-mode-cleans-standby-leftover
+# mode=l0 after a standby boot: the leftover hook-free payload is unloaded
+# and the normal L0 flow (load, unload, confirm) runs.
+new_mock
+DS_MOCK_PROMOTE=accept stage_module userns
+printf 'standby\n' >"$MOD/mode"
+run_script "$MOD/service.sh" >"$WORK/36.out" 2>&1
+expect_eq "$?" 0
+printf 'l0\n' >"$MOD/mode"
+run_script "$MOD/service.sh" >"$WORK/37.out" 2>&1
+expect_eq "$?" 0
+check "leftover unload logged" grep -q 'leftover L0 standby payload in mode=l0; unloading it' "$MOD/load.log"
+check "nothing resident afterwards" test ! -s "$MOCK/proc/modules"
+expect_eq "$(seq_of armed_seq)" 2
+expect_eq "$(seq_of ok_seq)" 2
+check "status.txt reports the L0 result" grep -q '\[预检通过\]' "$MOD/status.txt"
+
+CASE=userns-mode-off-ignores-standby-leftover
+new_mock
+DS_MOCK_PROMOTE=accept stage_module userns
+printf 'standby\n' >"$MOD/mode"
+run_script "$MOD/service.sh" >"$WORK/38.out" 2>&1
+expect_eq "$?" 0
+printf 'off\n' >"$MOD/mode"
+run_script "$MOD/service.sh" >"$WORK/39.out" 2>&1
+expect_eq "$?" 0
+check "mode=off still skips everything" grep -q 'mode=off' "$MOD/load.log"
+check "the standby payload is left alone under mode=off" grep -q '^droidspaces_ns ' "$MOCK/proc/modules"
+
+CASE=userns-promote-static
+check "service.sh accepts mode=standby" grep -q 'l0 | off | standby)' "$ROOT/modules/userns/service.sh"
+check "service.sh keeps rmmod for pure L0" grep -q '^rmmod droidspaces_ns' "$ROOT/modules/userns/service.sh"
+check "common.sh defines ds_ns_state()" grep -q '^ds_ns_state()' "$ROOT/modules/userns/common.sh"
+check "common.sh defines ds_ns_promote_write()" grep -q '^ds_ns_promote_write()' "$ROOT/modules/userns/common.sh"
+check "only common.sh writes the sysfs parameter" bash -c \
+    "! grep -rqE '>+\s*\"?\$ROOT/sys/module/droidspaces_ns/parameters/activate' '$ROOT/modules/userns/bin' '$ROOT/modules/userns/service.sh' '$ROOT/modules/userns/action.sh' '$ROOT/modules/userns/customize.sh'"
+check "the shipped mode default stays l0" test "$(cat "$ROOT/modules/userns/mode")" = l0
+check "customize.sh still ships mode=l0" \
+    grep -qF "printf 'l0\\n' >\"\$MODPATH/mode\"" "$ROOT/modules/userns/customize.sh"
 
 # ---------------------------------------------------------------------------
 # 6b. action.sh: the KernelSU "运行" button, all three states
@@ -419,6 +680,29 @@ done
 check "action.sh printed the check summary" grep -q '2/3 通过' "$WORK/17.out"
 check "action.sh listed the missing feature" grep -q 'Macvlan support' "$WORK/17.out"
 check "status.txt says activated" grep -q '\[已激活\]' "$MOD/status.txt"
+
+CASE=action-standby-promotes
+# "运行" with a standby payload: action.sh must not call it active; it
+# delegates to ds-userns-on, which promotes in place and loads the rest.
+new_mock
+DS_MOCK_PROMOTE=accept stage_module userns
+printf 'disabled\n' >"$MOCK/data/adb/modules/xring_o1_droidspaces/disable"
+printf 'standby\n' >"$MOD/mode"
+run_script "$MOD/service.sh" >"$WORK/17s.out" 2>&1
+expect_eq "$?" 0
+run_script "$MOD/action.sh" >"$WORK/17p.out" 2>&1
+expect_eq "$?" 0
+check "action.sh reports L0 standby first" grep -q 'L0 待命' "$WORK/17p.out"
+check "action.sh says it promotes in place" grep -q '原地晋升' "$WORK/17p.out"
+check "action.sh never called the USER_NS loader" bash -c "! grep -q 'insmod .*droidspaces-ns' '$MOD/load.log'"
+for m in droidspaces_ns ds_xt_addrtype ds_ip6table_nat ds_devtmpfs ds_macvlan; do
+    check "$m resident after action.sh" grep -q "^$m " "$MOCK/proc/modules"
+done
+check "the promoted payload is pinned" test "$(ns_ref)" = 1
+check "action.sh printed the check summary" grep -q '2/3 通过' "$WORK/17p.out"
+check "status.txt says activated" grep -q '\[已激活\]' "$MOD/status.txt"
+expect_eq "$(seq_of armed_seq)" 2
+expect_eq "$(seq_of ok_seq)" 2
 
 CASE=action-active-state
 before_mods=$(wc -l <"$MOCK/proc/modules")

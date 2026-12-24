@@ -12,9 +12,12 @@
 #   1. breaker tripped   disable present AND armed_seq > ok_seq
 #                        -> print the reason, the breaker.log tail and the
 #                           recovery command.  Never loads anything.
-#   2. not active        droidspaces_ns absent
-#                        -> call bin/ds-userns-on (the only activation path)
-#                           and print a droidspaces check summary.
+#   2. not active        droidspaces_ns absent, or resident in L0 standby
+#                        (mode=standby left it loaded with activate=0 and no
+#                        hook installed)
+#                        -> call bin/ds-userns-on (the only activation path,
+#                           which promotes a standby payload in place) and
+#                           print a droidspaces check summary.
 #   3. active            droidspaces_ns resident
 #                        -> print the five-payload residency, the sentinel
 #                           counters and status.txt.  Never loads again.
@@ -113,9 +116,15 @@ if [ "$disabled" = 1 ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# State 3: already active.  Print the state, load nothing.
+# State 3: already active.  Print the state, load nothing.  A payload that is
+# resident but still in L0 standby is not active: fall through to state 2 so
+# ds-userns-on promotes it in place.
 # ---------------------------------------------------------------------------
+NS_STATE=
 if ds_is_loaded droidspaces_ns; then
+    NS_STATE=$(ds_ns_state)
+fi
+if [ -n "$NS_STATE" ] && { [ "$NS_STATE" = active ] || [ "$NS_STATE" = Y ]; }; then
     say '状态：已激活（droidspaces_ns 已驻留）'
     hr
     n=0
@@ -140,8 +149,13 @@ fi
 # State 2: not active.  Delegate to ds-userns-on, which owns every gate
 # (root, single backend, eight preflight gates, sentinel, hash checks).
 # ---------------------------------------------------------------------------
-say '状态：未激活（droidspaces_ns 未驻留）'
-say '正在调用 bin/ds-userns-on 激活 5 个模块……'
+if [ -n "$NS_STATE" ]; then
+    say "状态：L0 待命（droidspaces_ns 已驻留，activate=$NS_STATE，未安装 hook）"
+    say '正在调用 bin/ds-userns-on 原地晋升为 L1，并载入其余 4 个模块……'
+else
+    say '状态：未激活（droidspaces_ns 未驻留）'
+    say '正在调用 bin/ds-userns-on 激活 5 个模块……'
+fi
 hr
 # Read the armed counter before and after the call: only an actual increment
 # means the kernel payload was armed.  ds-userns-on can fail before arming

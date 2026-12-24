@@ -41,6 +41,23 @@ extern u32 ds_userns_fuse_conn_init_original[];
 extern u32 ds_userns_memfd_create_original[];
 extern long __arm64_sys_ds_reboot(const struct pt_regs *regs);
 extern void ds_bpf_fini_seq_pidns(void *);
+/*
+ * T55 audit: fini_seq_pidns stays on a kprobe.  Measured on the g284 target
+ * codegen (6.18.21 source, CONFIG_PID_NS=n, clang 21 -O2,
+ * -mbranch-protection=pac-ret+bti, no CONFIG_FUNCTION_TRACER):
+ *
+ *   fini_seq_pidns:  bti c ; ret          <- 8 bytes; put_pid_ns() is an
+ *                                            empty inline without PID_NS
+ *   task_seq_start:  next kallsyms symbol, address-taken through task_seq_ops
+ *
+ * kCFI puts the 4-byte typeid of task_seq_start directly in front of it and
+ * kallsyms folds it into the preceding size, so sprint_symbol() reports
+ * 8 + 4 = 12 bytes and patch_limit(12) = 8.  That fits neither the 20-byte
+ * literal-pool stub (needs 20) nor the 16-byte adrp/add/br stub (needs 16).
+ * Only the 8-byte "bti c; b <module>" entry would fit, and it would replace
+ * the native fini instead of running ahead of it.  Do not convert without
+ * re-measuring the size on the exact target image.
+ */
 static int ds_userns_fini_seq_pre_handler(struct kprobe *probe,
 						 struct pt_regs *regs)
 {
@@ -692,15 +709,26 @@ static int write_hook(struct ds_hook *hook, bool restore)
 	return 0;
 }
 
-static int install_stopped(void *unused)
+/*
+ * Trampolines live in module .text and nothing executes them until the
+ * matching function entry is replaced inside the stop_machine transaction,
+ * so they are filled in before it.  Every aarch64_insn_patch_text_nosync()
+ * call takes patch_lock, maps a fixmap page (TLB flush), writes one word,
+ * unmaps it (second TLB flush) and cleans the D-cache line; moving the
+ * 10-word trampoline copies (12 trampolines = 120 of the ~900 writes) out
+ * of the transaction shortens the window in which every other CPU is
+ * halted without changing what the window has to contain.
+ */
+static int prepare_trampolines(void)
 {
-	unsigned int i;
+	unsigned int i, j;
 	int ret;
-	pr_info("activation stage: trampoline preparation\n");
+
+	pr_info("activation stage: trampoline preparation (outside stop_machine)\n");
 	for (i = 0; i < ARRAY_SIZE(hooks); i++) {
 		struct ds_hook *h = &hooks[i];
 		u32 code[10];
-		unsigned int j;
+
 		if (!h->original)
 			continue;
 		memcpy(code, h->saved, sizeof(h->saved));
@@ -716,6 +744,27 @@ static int install_stopped(void *unused)
 			}
 		}
 	}
+	return 0;
+
+rollback:
+	/* No entry references a trampoline yet: put the BRK fill back. */
+	for (i++; i-- > 0;) {
+		struct ds_hook *h = &hooks[i];
+
+		if (!h->original)
+			continue;
+		for (j = 0; j < 10; j++)
+			if (aarch64_insn_patch_text_nosync(&h->original[j], 0xd4200000))
+				pr_err("trampoline rollback %s word %u failed\n",
+				       h->name, j);
+	}
+	return ret;
+}
+
+static int install_stopped(void *unused)
+{
+	unsigned int i;
+	int ret;
 
 	pr_info("activation stage: function entry replacement\n");
 	for (i = 0; i < ARRAY_SIZE(hooks); i++) {
@@ -841,6 +890,20 @@ int ds_hooks_install(void)
 #endif
 	/* Objects in procfs can retain operation pointers after all tasks exit. */
 	__module_get(THIS_MODULE);
+	/*
+	 * Trampolines are module text that no entry points at yet; write them
+	 * before the transaction so stop_machine only has to carry the kernel
+	 * text replacement and the namespace table updates.
+	 */
+	ret = prepare_trampolines();
+	if (ret) {
+		module_put(THIS_MODULE);
+#ifdef DS_USERNS_LIVE
+		unregister_kprobe(&ds_userns_reboot_kprobe);
+		unregister_kprobe(&ds_userns_fini_seq_kprobe);
+#endif
+		return ret;
+	}
 	pr_info("activation: entering stop_machine transaction\n");
 	ret = stop_machine(install_stopped, NULL, NULL);
 	pr_info("activation: stop_machine transaction returned %d\n", ret);

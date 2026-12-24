@@ -7,6 +7,28 @@
 
 ---
 
+## T55（待审 / unreleased）：启动与热补丁优化——L0→L1 原地晋升、stop_machine 窗口收敛、`fini_seq_pidns` 审计
+
+**范围**：仅增强档（`antibrick/modules/userns` + `src/Droidspaces-LKM/src/port618`），离线门禁全绿；未提交、未发布，待协调者评审后定版本号。真机行为未在本轮验证（本轮不触碰平板）。
+
+- **`fini_seq_pidns` 保持 kprobe（审计结论：12 字节 < 20 字节）**
+  - 用目标 g284 的代码生成条件（6.18.21 源码、`CONFIG_PID_NS=n`、clang 21 `-O2 -mbranch-protection=pac-ret+bti`、无 `CONFIG_FUNCTION_TRACER`）实测编译 `kernel/bpf/task_iter.o`：`fini_seq_pidns` 的函数体只有 `bti c; ret` **8 字节**（`put_pid_ns()` 在无 PID_NS 时是空内联）；g284 kallsyms 中紧随其后的是经 `task_seq_ops` 取址的 `task_seq_start`，其 4 字节 kCFI typeid 被 kallsyms 折入前一个符号，故 `sprint_symbol()` 报告 **12 字节**，`patch_limit(12)=8`——20 字节字面量桩（需 20）与 16 字节 adrp/add/br 桩（需 16）都放不下，只有 8 字节 `bti c; b` 短桩能放下且会顶掉原生 fini。**结论：不转换，保留 kprobe**；结论以注释形式写入 `hooks.c`。
+  - 旁证：真机 BTF 含 93 个 `kasan_*` 类型、kallsyms 含 `report_cfi_failure`/`cfi_brk_handler` 且无 `__kcfi_typeid_*`（typeid 是 ABS 符号，不进 kallsyms），与本地 g1d099 构建树配置一致（KASAN=y、CFI 在本地树未开）。
+- **`stop_machine` 窗口收敛（`hooks.c`）**
+  - 6.18.21 `aarch64_insn_patch_text_nosync()` 每次调用 = `patch_lock` + fixmap 映射（TLBI）+ 写 4 字节 + fixmap 解除（TLBI）+ D-cache clean；`aarch64_insn_patch_text()` 批量接口内部仍是逐字调用同一原语并自带 `stop_machine`，不可嵌套，无收益；`aarch64_insn_copy()` 会**静默忽略写失败**（`text_poke_memcpy` 不检查返回值），不满足 fail-closed；`set_memory_rw()` 等均非 `Module.symvers` 导出符号，且会把整段内核 text 改为可写，比 fixmap 更危险。**保留现有原语**。
+  - 实际改动：trampoline（模块 text，12 个 × 10 字 = 120 次写）在 hook 入口替换前不可达，移到 `stop_machine` **之前**写入（`prepare_trampolines()`，失败回填 `brk #0`），事务窗口只承载内核 text 入口替换与 namespace 表更新；回滚路径语义不变。
+- **L0→L1 原地晋升（`main.c`）**
+  - `activate` 改为 `0600` root-only 自定义 `module_param_cb`：`get` 报告 `standby | active | failed`；insmod 命令行 `activate=0/1`（含无值形式）走传统 init 路径不变。
+  - 运行时写 `1`：`capable(CAP_SYS_MODULE)` 门禁 → `mutex` 串行 → `try_module_get()` 钉住模块（rmmod 竞态得 `-EBUSY`，正在卸载的模块拒绝 `-ENODEV`）→ 对已驻留符号表**重新逐项校验**全部 hook 入口（内存表遍历，非二次 KallRecon 扫描）→ PID/IPC 后端初始化 + 核心自测 → `ds_hooks_install()`（内部 `__module_get` 钉住至重启）→ 状态置 `active`。任何失败：后端按 init 失败路径回收、状态锁存 `failed`、模块仍可 rmmod，供脚本层回退到传统 `insmod activate=1`。
+  - 新增导入仅 2 个：`kstrtobool`、`try_module_get`（均 `EXPORT_SYMBOL`、`Module.symvers` 有 CRC、g284 kallsyms 存在）；两个回调的 kCFI 前导 typeid 字节级等于真机已验证的 `ds_userns_trace_pid_set/get`（`0xdcf05a8a` / `0x38f99aad`）。
+- **脚本层（`common.sh` / `service.sh` / `ds-userns-on` / `action.sh` / `customize.sh`）**
+  - 新增可选 `mode=standby`：开机 L0 预检通过后**保留**零 hook 载荷驻留（可直接 rmmod），`status.txt` 显示 `[待命]`；默认仍为 `mode=l0`（加载→卸载），`off` 不变。
+  - `ds-userns-on`：载荷 `standby` 时 `armed_seq` 先 arm → 写 `1` → 校验内核报 `active` **且** `/proc/modules` 引用计数 ≥ 1（已钉住）→ 继续 `insmod` 其余 4 个模块 → `ok_seq` 确认；`failed`/旧版 `N`/未知 → 先 rmmod（零 hook，内核对已激活模块会以 EBUSY 拒绝）再走传统 `insmod activate=1`；`active` → 拒绝。写成功但状态未变（旧载荷无回调）同样判失败，哨兵保持 armed。
+  - `action.sh`：「运行」区分 `L0 待命`（走原地晋升）与 `已激活`；`service.sh` 对残留驻留载荷按状态处理（active 不动、standby 在 l0 模式下卸载、其余卸载后走正常流程）。
+- **离线门禁**：`verify-ko-gki618.sh` 全 PASS（`this_module=0x680`、`got_relocs=0`、`weak_undef=0`、`typeids_in_code=0`、`crc_mismatch=0`、`missing_symvers=0`，CRC 197→199）；`llvm-nm -u` 对比 `d8339aa`：仅新增 `kstrtobool`、`try_module_get`，无移除；用同一脚本重建纯净 `d8339aa` 逐字节复现 v1.2.8 固定摘要 `e891b779…`（证明构建可复现）；`test-preflight.sh` 87/87；`test-antibrick.sh` 358 passed / 9 skipped / 0 failed（新增 13 组 standby/晋升/拒绝/回退用例）；`test-verify-ko-gki618.sh` 15 passed / 1 skipped。
+
+---
+
 ## v1.2.7-prep（文档与离线门禁升级，载荷字节零改动）
 
 - **集成 `UniOHOS/gki-sdk`（MIT）离线 GKI 6.18 防砖门禁**：在 `scripts/gki-sdk/` 仅内置经逐行审计的纯 Python 最小工具集（`_elfmod.py` 支持 Linux 6.18 `EXTENDED_MODVERSIONS` / `__version_ext_crcs`，`kcfi-ko-gate.py` 校验 `.gnu.linkonce.this_module == 0x680`、零 GOT `311/312` 等重定位与零未定义弱符号，`abi-gate.py` 做离线 CRC/导入符号回归），保留上游 MIT `LICENSE` 与版权声明；新增 `scripts/gki-extmodversions-gate.py` 与统一入口 `scripts/verify-ko-gki618.sh`，同时运行原有 `antibrick/tools/audit-kcfi.py` 与新门禁。

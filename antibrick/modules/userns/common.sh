@@ -91,6 +91,61 @@ ds_status_active() {
     ds_status "[已激活] L1 USER_NS 已激活（${_ds_n}/5 模块驻留：${_ds_res# }）。${_ds_miss:+未驻留：${_ds_miss# }。}ds_devtmpfs 为 [permanent]，仅重启可卸载。"
 }
 
+# Publish the L0 standby state: the payload passed the L0 preflight and stays
+# resident with activate=0 (no hook installed, rmmod-safe) so that
+# ds-userns-on can promote it in place instead of scanning KallRecon again.
+ds_status_standby() {
+    ds_status '[待命] L0 预检通过，USER_NS 载荷以 activate=0 驻留待命（未安装任何 hook，可直接 rmmod）。执行 ds-userns-on 可原地晋升为 L1（无需二次 KallRecon 扫描）。'
+}
+
+# ---------------------------------------------------------------------------
+# In-place L0 -> L1 promotion of droidspaces_ns
+#
+# A payload loaded with activate=0 userns_device_test=1 stays resident in
+# "standby": every hook entry is already resolved and validated in memory and
+# not a single byte has been patched.  Its module parameter
+# /sys/module/droidspaces_ns/parameters/activate (0600, root only) reports
+#
+#   standby   L0 preflight passed, nothing patched, rmmod-safe, promotable
+#   active    L1 hooks installed, module pinned for the life of the kernel
+#   failed    a promotion was attempted and rolled back; rmmod-safe
+#   N / Y     legacy payload whose parameter is a plain read-only bool
+#
+# ds_ns_promote_write() is the only kernel-interface primitive.  The PC
+# simulation in test-antibrick.sh replaces it with a mock that flips the
+# mock state; everything else here is real code under test.
+# ---------------------------------------------------------------------------
+
+ds_ns_state() {
+    _ds_state=$(tr -d ' \t\r\n' <"$ROOT/sys/module/droidspaces_ns/parameters/activate" 2>/dev/null)
+    printf '%s\n' "${_ds_state:-unknown}"
+}
+
+ds_ns_promote_write() {
+    printf '1\n' >"$ROOT/sys/module/droidspaces_ns/parameters/activate" 2>/dev/null
+}
+
+# Refcount of a resident module.  /proc/modules prints "name SIZE [users,]
+# REFCOUNT|- Live 0xADDR": the size is field 2 and the refcount follows the
+# optional user list, printed as "-" when zero.  A promoted payload is
+# pinned by the kernel and therefore reports >= 1.
+ds_module_refcount() {
+    awk -v _m="$1" '$1 == _m {
+        for (i = 3; i < NF; i++) {
+            if ($i == "-") { print 0; exit }
+            if ($i ~ /^[0-9]+$/) { print $i; exit }
+        }
+        print 0; exit
+    }' "$ROOT/proc/modules" 2>/dev/null
+}
+
+# Unload the standby payload.  The kernel refuses (and this returns 1) when
+# the module is pinned, so an active payload is never removed by mistake.
+ds_ns_rmmod() {
+    rmmod droidspaces_ns >>"$LOG" 2>&1 || ds_log 'rmmod droidspaces_ns reported an error'
+    ! ds_is_loaded droidspaces_ns
+}
+
 ds_sha256() {
     sha256sum "$1" 2>/dev/null | awk '{print $1}'
 }

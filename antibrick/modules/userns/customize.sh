@@ -7,7 +7,8 @@
 # depend on the current backend state, then stops.  It never loads a kernel
 # module.  The default mode is L0: one boot-time preflight load with
 # activate=0 that is unloaded again immediately.  Activation is manual only,
-# through ds-userns-on.
+# through ds-userns-on.  The opt-in mode=standby keeps that hook-free L0 payload
+# resident so ds-userns-on can promote it in place (T55).
 
 [ "$KSU" = true ] || abort '! 请在 KernelSU 管理器中安装。'
 
@@ -74,6 +75,7 @@ else
     abort '! ds-preflight 拒绝安装。'
 fi
 ui_print '- 默认 mode=l0：开机 boot_completed 后做一次 L0 预检（activate=0）并立即卸载。'
+ui_print '- 可选 mode=standby：L0 预检后保留载荷驻留（零 hook、可 rmmod），点「运行」时原地晋升 L1，免二次 KallRecon 扫描。'
 ui_print '- 不会自动激活 USER_NS；在 KernelSU 模块列表点「运行」即可一键激活（action.sh）。'
 ui_print '- 也可以手动执行 bin/ds-userns-on（会一次载入全部 5 个模块）。'
 ui_print '- v1.2.6 已在内核层原生放行 PIDFD_GET_USER_NAMESPACE（根治 systemd 259 233/RUNTIME_DIRECTORY）；bin/ds-fix-container-systemd 保留作回退/旧容器 --revert 工具。'
