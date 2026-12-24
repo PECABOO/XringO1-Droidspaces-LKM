@@ -598,10 +598,10 @@ check "stable fixer --revert removed drop-in" \
 check "stable fixer --revert removed tmpfiles" \
     test ! -f "$SCTR/etc/tmpfiles.d/droidspaces-exec-directories.conf"
 
-CASE=stable-v126-metadata
+CASE=stable-v127-metadata
 SPROP=$ROOT/modules/stable/module.prop
-check "stable version=stable-nouserns-v1.2.6" grep -q '^version=stable-nouserns-v1\.2\.6$' "$SPROP"
-check "stable versionCode=1260" grep -q '^versionCode=1260$' "$SPROP"
+check "stable version=stable-nouserns-v1.2.7" grep -q '^version=stable-nouserns-v1\.2\.7$' "$SPROP"
+check "stable versionCode=1270" grep -q '^versionCode=1270$' "$SPROP"
 check "stable module.prop documents ds-fix-container-systemd" \
     grep -q 'ds-fix-container-systemd' "$SPROP"
 check "stable common.sh defines ds_droidspaces()" \
@@ -615,7 +615,7 @@ check "stable customize.sh sets 0755 on ds-fix-container-systemd" \
 # ---------------------------------------------------------------------------
 # 7b. stable over-the-top upgrade (T7 todo 3)
 #
-# Flashing stable-nouserns-v1.2.6 over a still-running older droid_lkm used to
+# Flashing stable-nouserns-v1.2.7 over a still-running older droid_lkm used to
 # abort the installer: the install-time preflight ran gate 7, saw droid_lkm in
 # /proc/modules and failed closed with DS_E_BACKEND (exit 16).  The installer
 # now skips gate 7 at install time only.  The boot-time gate in service.sh is
@@ -760,7 +760,7 @@ else
 fi
 
 CASE=stable-archive-contents
-SZIP=$ROOT/dist/xring-o1-droidspaces-stable-nouserns-v1.2.6-antibrick.zip
+SZIP=$ROOT/dist/xring-o1-droidspaces-stable-nouserns-v1.2.7-antibrick.zip
 if [ -f "$SZIP" ]; then
     ok
     expect_eq "$(unzip -l "$SZIP" | grep -c 'kernel/.*\.ko')" 4
@@ -773,8 +773,8 @@ if [ -f "$SZIP" ]; then
         "unzip -Z '$SZIP' bin/ds-fix-container-systemd | grep -q '^-rwxr-xr-x'"
     SWORK=$(mktemp -d "$ROOT/.work/stablezip.XXXXXX")
     unzip -q "$SZIP" -d "$SWORK"
-    check "stable archive carries version=stable-nouserns-v1.2.6" \
-        grep -q '^version=stable-nouserns-v1\.2\.6$' "$SWORK/module.prop"
+    check "stable archive carries version=stable-nouserns-v1.2.7" \
+        grep -q '^version=stable-nouserns-v1\.2\.7$' "$SWORK/module.prop"
     check "stable in-zip kernel/SHA256SUMS verifies 4/4" \
         bash -c "cd '$SWORK/kernel' && sha256sum -c SHA256SUMS >/dev/null"
     SSYN=0
@@ -790,7 +790,7 @@ else
 fi
 
 CASE=userns-archive-contents
-ZIP=$ROOT/dist/xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip
+ZIP=$ROOT/dist/xring-o1-droidspaces-userns-v35-v1.2.7-antibrick.zip
 if [ -f "$ZIP" ]; then
     ok
     expect_eq "$(unzip -l "$ZIP" | grep -c 'kernel/.*\.ko')" 5
@@ -819,27 +819,27 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# 8. v1.2.6 formal release: PIDFD_GET_USER_NAMESPACE + rstat guards, 0006 patch
+# 8. v1.2.7 formal release: PIDFD_GET_USER_NAMESPACE + rstat guards, 0006 patch
 # ---------------------------------------------------------------------------
-V126_KO_HASH=4035fd1cb95e974abaffeedc9a6b66c06d53c03a2596a22a918e6c4fe16ad103
-V126_ZIP=$ROOT/dist/xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip
-V126_KO=$ROOT/modules/userns/kernel/droidspaces-ns-o1-fuse-pidref-v35-current.ko
+V127_KO_HASH=c3c9ff0cacec28b54b3565c1eaf390db8a44867bb38eacaa89a7bb5fb12a4e38
+V127_ZIP=$ROOT/dist/xring-o1-droidspaces-userns-v35-v1.2.7-antibrick.zip
+V127_KO=$ROOT/modules/userns/kernel/droidspaces-ns-o1-fuse-pidref-v35-current.ko
 
-CASE=v126-payload-hash
-if [ -f "$V126_KO" ]; then
-    check "ns payload on disk carries the audited v1.2.6 digest" \
-        bash -c "sha256sum '$V126_KO' | grep -q '^$V126_KO_HASH'"
+CASE=v127-payload-hash
+if [ -f "$V127_KO" ]; then
+    check "ns payload on disk carries the audited v1.2.7 digest" \
+        bash -c "sha256sum '$V127_KO' | grep -q '^$V127_KO_HASH'"
 else
     skip "prebuilt ns payload absent in a fresh clone (binaries stay out of git); staged-copy digest gate is exercised via the dummy payload"
 fi
-check "kernel/SHA256SUMS pins the v1.2.6 digest" \
-    grep -q "$V126_KO_HASH" "$ROOT/modules/userns/kernel/SHA256SUMS"
-check "customize.sh verifies the v1.2.6 digest" \
-    grep -q "$V126_KO_HASH" "$ROOT/modules/userns/customize.sh"
-check "ds-userns-on USERNS_HASH is the v1.2.6 digest" \
-    grep -q "USERNS_HASH=$V126_KO_HASH" "$ROOT/modules/userns/bin/ds-userns-on"
-check "service.sh USERNS_HASH is the v1.2.6 digest" \
-    grep -q "USERNS_HASH=$V126_KO_HASH" "$ROOT/modules/userns/service.sh"
+check "kernel/SHA256SUMS pins the v1.2.7 digest" \
+    grep -q "$V127_KO_HASH" "$ROOT/modules/userns/kernel/SHA256SUMS"
+check "customize.sh verifies the v1.2.7 digest" \
+    grep -q "$V127_KO_HASH" "$ROOT/modules/userns/customize.sh"
+check "ds-userns-on USERNS_HASH is the v1.2.7 digest" \
+    grep -q "USERNS_HASH=$V127_KO_HASH" "$ROOT/modules/userns/bin/ds-userns-on"
+check "service.sh USERNS_HASH is the v1.2.7 digest" \
+    grep -q "USERNS_HASH=$V127_KO_HASH" "$ROOT/modules/userns/service.sh"
 check "no stale v1.2.2 digest left anywhere in modules/userns" \
     bash -c "! grep -rq c0e72c08af50d72d0c86601e15fc1aa0d1615c45049d86e06c94844d9684fb30 '$ROOT/modules/userns'"
 check "no stale v1.2.4 digest left anywhere in modules/userns" \
@@ -863,37 +863,37 @@ else
     skip "v1.2.4 archive absent in a fresh clone (dist/ artefacts are Release-only)"
 fi
 
-CASE=v126-module-metadata
+CASE=v127-module-metadata
 PROP=$ROOT/modules/userns/module.prop
-check "version=v1.2.6-antibrick" grep -q '^version=v1.2.6-antibrick$' "$PROP"
+check "version=v1.2.7-antibrick" grep -q '^version=v1.2.7-antibrick$' "$PROP"
 check "module.prop documents the rstat NULL guards" grep -q 'css_rstat_flush' "$PROP"
 check "module.prop documents PIDFD_GET_USER_NAMESPACE" grep -q 'PIDFD_GET_USER_NAMESPACE' "$PROP"
-check "versionCode=1260" grep -q '^versionCode=1260$' "$PROP"
+check "versionCode=1270" grep -q '^versionCode=1270$' "$PROP"
 
-CASE=v126-formal-zip
-if [ -f "$V126_ZIP" ]; then
+CASE=v127-formal-zip
+if [ -f "$V127_ZIP" ]; then
     ok
-    check "formal zip has a .sha256 sidecar" test -f "$V126_ZIP.sha256"
+    check "formal zip has a .sha256 sidecar" test -f "$V127_ZIP.sha256"
     check ".sha256 sidecar matches the archive" \
-        bash -c "cd '$ROOT/dist' && sha256sum -c '$(basename "$V126_ZIP").sha256' >/dev/null"
-    WORK126=$(mktemp -d "$ROOT/.work/v126zip.XXXXXX")
-    unzip -q "$V126_ZIP" -d "$WORK126"
-    check "formal zip unzips standalone" test -f "$WORK126/module.prop"
-    check "formal zip carries the v1.2.6 digest in kernel/SHA256SUMS" \
-        grep -q "$V126_KO_HASH" "$WORK126/kernel/SHA256SUMS"
+        bash -c "cd '$ROOT/dist' && sha256sum -c '$(basename "$V127_ZIP").sha256' >/dev/null"
+    WORK127=$(mktemp -d "$ROOT/.work/v127zip.XXXXXX")
+    unzip -q "$V127_ZIP" -d "$WORK127"
+    check "formal zip unzips standalone" test -f "$WORK127/module.prop"
+    check "formal zip carries the v1.2.7 digest in kernel/SHA256SUMS" \
+        grep -q "$V127_KO_HASH" "$WORK127/kernel/SHA256SUMS"
     check "in-zip kernel/SHA256SUMS verifies 5/5" \
-        bash -c "cd '$WORK126/kernel' && sha256sum -c SHA256SUMS >/dev/null"
+        bash -c "cd '$WORK127/kernel' && sha256sum -c SHA256SUMS >/dev/null"
     SYNFAIL=0
-    for f in "$WORK126"/*.sh "$WORK126"/bin/ds-guard "$WORK126"/bin/ds-userns-on \
-             "$WORK126"/bin/ds-fix-container-systemd; do
+    for f in "$WORK127"/*.sh "$WORK127"/bin/ds-guard "$WORK127"/bin/ds-userns-on \
+             "$WORK127"/bin/ds-fix-container-systemd; do
         sh -n "$f" || SYNFAIL=1
     done
     check "every script in the formal zip passes sh -n" test "$SYNFAIL" -eq 0
     check "formal zip carries no reboot/restart/pkill/killall" \
-        bash -c "! grep -rInE '(^|[;&|[:space:]])(reboot|svc power reboot|setprop ctl\\.(restart|boot)|pkill -f|killall)([[:space:]]|\$)' '$WORK126'"
-    rm -rf "$WORK126"
+        bash -c "! grep -rInE '(^|[;&|[:space:]])(reboot|svc power reboot|setprop ctl\\.(restart|boot)|pkill -f|killall)([[:space:]]|\$)' '$WORK127'"
+    rm -rf "$WORK127"
 else
-    skip "missing $V126_ZIP (fresh clone: build it with package-antibrick.py)"
+    skip "missing $V127_ZIP (fresh clone: build it with package-antibrick.py)"
 fi
 
 CASE=v124-legacy-zips-preserved
