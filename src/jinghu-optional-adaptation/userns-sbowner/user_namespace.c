@@ -1352,6 +1352,9 @@ struct ns_common *ns_get_owner(struct ns_common *ns)
 	struct user_namespace *my_user_ns = current_user_ns();
 	struct user_namespace *owner, *p;
 
+	if (!ns || !ns->ops || !ns->ops->owner)
+		return ERR_PTR(-EPERM);
+
 	/* See if the owner is in the current user namespace */
 	owner = p = ns->ops->owner(ns);
 	for (;;) {
@@ -1407,7 +1410,13 @@ int ds_userns_core_live(void)
 
 void ds_userns_core_exit(void)
 {
+	int live = atomic_read(&live_namespaces);
+
+	if (live) {
+		pr_warn("ds_userns: %d user namespace(s) still live; keeping the workqueue and slab cache to avoid a use-after-free\n",
+			live);
+		return;
+	}
 	destroy_workqueue(userns_workqueue);
-	WARN_ON(atomic_read(&live_namespaces));
 	kmem_cache_destroy(user_ns_cachep);
 }

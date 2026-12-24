@@ -215,6 +215,7 @@ static int __init ds_port_init(void)
 		if (ret) {
 			pr_err("namespace hook activation failed: %d\n", ret);
 			ds_ipc_backend_exit();
+			ds_ipc_flush();
 			ds_pid_exit();
 #ifdef DS_USERNS_LIVE
 			goto fail_userns_proc;

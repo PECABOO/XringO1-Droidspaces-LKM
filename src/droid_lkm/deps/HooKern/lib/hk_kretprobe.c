@@ -182,34 +182,15 @@ int hk_kretprobe_install_ex(struct hk_kretprobe *h, const char *sym,
 			    kretprobe_handler_t handler,
 			    size_t data_size)
 {
-	struct hk_kretprobe_node *node;
-	int ret;
-
 	if (!h || !sym || !handler)
 		return -EINVAL;
-
-	node = hk_kretprobe_node_alloc(sym);
-	if (!node)
-		return -ENOMEM;
 
 	memset(h, 0, sizeof(*h));
 	h->rp.kp.symbol_name = sym;
 	h->rp.entry_handler = entry;
 	h->rp.handler = handler;
 	h->rp.data_size = data_size;
-
-	ret = call_register_kretprobe(&h->rp);
-	if (ret < 0) {
-		kfree(node);
-		hk_kretprobe_fail_route(h, ret);
-		return ret;
-	}
-	if (!h->orig)
-		h->orig = (unsigned long)h->rp.kp.addr;
-
-	hk_kretprobe_track(node, h);
-	pr_info("[lkmhook] kretprobe %s\n", sym);
-	return 0;
+	return hk_kretprobe_add(h);
 }
 
 int hk_kretprobe_remove(struct hk_kretprobe *h)

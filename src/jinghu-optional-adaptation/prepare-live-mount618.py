@@ -12,7 +12,7 @@ text = text.replace('#include "mnttree.h"',
                     '''#include "live.h"
 #include <linux/module.h>
 #include <linux/kstrtox.h>
-#include <linux/mutex.h>
+#include <linux/spinlock.h>
 #include <linux/nsproxy.h>
 #include <linux/pid.h>
 #include <linux/sched/task.h>
@@ -20,7 +20,7 @@ extern const struct proc_ns_operations mntns_operations;
 extern bool ds_userns_trace;
 static void ds_userns_mnt_ns_release_raw(struct mnt_namespace *);
 
-static DEFINE_MUTEX(ds_userns_trace_lock);
+static DEFINE_SPINLOCK(ds_userns_trace_lock);
 static struct mnt_namespace *ds_userns_trace_target;
 static int ds_userns_trace_target_pid;
 
@@ -30,6 +30,7 @@ int ds_userns_trace_pid_set(const char *value, const struct kernel_param *param)
 \tstruct task_struct *task = NULL;
 \tstruct pid *pid;
 \tint host_pid, ret;
+\tunsigned long flags;
 
 \t(void)param;
 \tret = kstrtoint(value, 0, &host_pid);
@@ -55,11 +56,11 @@ int ds_userns_trace_pid_set(const char *value, const struct kernel_param *param)
 \t\tif (!new_ns)
 \t\t\treturn -ESRCH;
 \t}
-\tmutex_lock(&ds_userns_trace_lock);
+\tspin_lock_irqsave(&ds_userns_trace_lock, flags);
 \told_ns = ds_userns_trace_target;
 \tWRITE_ONCE(ds_userns_trace_target, new_ns);
 \tWRITE_ONCE(ds_userns_trace_target_pid, host_pid);
-\tmutex_unlock(&ds_userns_trace_lock);
+\tspin_unlock_irqrestore(&ds_userns_trace_lock, flags);
 \tif (old_ns)
 \t\tds_userns_mnt_ns_release(old_ns);
 \tpr_info("trace target pid=%d mnt=%p\\n", host_pid, new_ns);
@@ -76,21 +77,21 @@ int ds_userns_trace_pid_get(char *buffer, const struct kernel_param *param)
 void ds_userns_trace_mnt(const char *event, struct mnt_namespace *ns)
 {
 \tstruct mnt_namespace *target;
+\tunsigned long flags;
 
 \tif (!READ_ONCE(ds_userns_trace) || !ns)
 \t\treturn;
-\tmutex_lock(&ds_userns_trace_lock);
+\tspin_lock_irqsave(&ds_userns_trace_lock, flags);
 \ttarget = ds_userns_trace_target;
-\tif (target)
-\t\trefcount_inc(&target->passive);
-\tmutex_unlock(&ds_userns_trace_lock);
-\tif (!target)
+\tif (target == ns && !refcount_inc_not_zero(&target->passive))
+\t\ttarget = NULL;
+\tspin_unlock_irqrestore(&ds_userns_trace_lock, flags);
+\tif (target != ns)
 \t\treturn;
-\tif (target == ns)
-\t\tpr_info("trace mnt event=%s task=%d comm=%s ns=%p id=%llu refs=%d passive=%d mounts=%u root=%p\\n",
-\t\t\tevent, current->pid, current->comm, ns,
-\t\t\t(unsigned long long)ns->ns.ns_id, ns_ref_read(ns),
-\t\t\trefcount_read(&ns->passive), ns->nr_mounts, ns->root);
+\tpr_info("trace mnt event=%s task=%d comm=%s ns=%p id=%llu refs=%d passive=%d mounts=%u root=%p\\n",
+\t\tevent, current->pid, current->comm, ns,
+\t\t(unsigned long long)ns->ns.ns_id, ns_ref_read(ns),
+\t\trefcount_read(&ns->passive), ns->nr_mounts, ns->root);
 \tds_userns_mnt_ns_release_raw(target);
 }''')
 text = text.replace("ds_mtt_", "ds_userns_")

@@ -854,11 +854,11 @@ int ds_hooks_install(void)
 	}
 	if (ret) {
 		pr_err("stop_machine hook transaction failed: %d\n", ret);
-		module_put(THIS_MODULE);
 	#ifdef DS_USERNS_LIVE
 		unregister_kprobe(&ds_userns_reboot_kprobe);
 		unregister_kprobe(&ds_userns_fini_seq_kprobe);
 	#endif
+		module_put(THIS_MODULE);
 	}
 	return ret;
 }

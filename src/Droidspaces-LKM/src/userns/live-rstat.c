@@ -75,11 +75,12 @@ static atomic64_t ds_rstat_walk_null_link;
 static atomic64_t ds_rstat_push_null_css;
 static atomic64_t ds_rstat_pos_released_css;
 static atomic64_t ds_rstat_pos_invalid_css;
+static atomic64_t ds_rstat_null_rstat_cpu;
 
 /* Dump all counters; exported for diagnostics tooling. */
 void ds_rstat_guard_dump(void)
 {
-	pr_info("rstat guard counters: flush_null_css=%lld updated_null_css=%lld updated_released=%lld backlog_owner_null=%lld walk_null_link=%lld push_null_css=%lld pos_released=%lld pos_invalid=%lld\n",
+	pr_info("rstat guard counters: flush_null_css=%lld updated_null_css=%lld updated_released=%lld backlog_owner_null=%lld walk_null_link=%lld push_null_css=%lld pos_released=%lld pos_invalid=%lld null_rstat_cpu=%lld\n",
 		atomic64_read(&ds_rstat_flush_null_css),
 		atomic64_read(&ds_rstat_updated_null_css),
 		atomic64_read(&ds_rstat_updated_released_css),
@@ -87,7 +88,8 @@ void ds_rstat_guard_dump(void)
 		atomic64_read(&ds_rstat_walk_null_link),
 		atomic64_read(&ds_rstat_push_null_css),
 		atomic64_read(&ds_rstat_pos_released_css),
-		atomic64_read(&ds_rstat_pos_invalid_css));
+		atomic64_read(&ds_rstat_pos_invalid_css),
+		atomic64_read(&ds_rstat_null_rstat_cpu));
 }
 
 static void ds_rstat_hit(const char *site, int cpu, atomic64_t *ctr)
@@ -101,21 +103,30 @@ static void ds_rstat_hit(const char *site, int cpu, atomic64_t *ctr)
 /* kernel/cgroup/rstat.c:36 */
 static inline bool ds_css_uses_rstat(struct cgroup_subsys_state *css)
 {
-	return css_is_self(css) || css->ss->css_rstat_flush != NULL;
+	return css_is_self(css) || (css->ss && css->ss->css_rstat_flush != NULL);
 }
 
 /* kernel/cgroup/rstat.c:42 */
 static inline struct css_rstat_cpu *ds_css_rstat_cpu(
 		struct cgroup_subsys_state *css, int cpu)
 {
-	return per_cpu_ptr(css->rstat_cpu, cpu);
+	struct css_rstat_cpu __percpu *rstat_cpu = READ_ONCE(css->rstat_cpu);
+
+	if (unlikely(!rstat_cpu))
+		return NULL;
+	return per_cpu_ptr(rstat_cpu, cpu);
 }
 
 /* kernel/cgroup/rstat.c:51 */
 static inline struct cgroup_rstat_base_cpu *ds_cgroup_rstat_base_cpu(
 		struct cgroup *cgrp, int cpu)
 {
-	return per_cpu_ptr(cgrp->rstat_base_cpu, cpu);
+	struct cgroup_rstat_base_cpu __percpu *base_cpu =
+		READ_ONCE(cgrp->rstat_base_cpu);
+
+	if (unlikely(!base_cpu))
+		return NULL;
+	return per_cpu_ptr(base_cpu, cpu);
 }
 
 /* kernel/cgroup/rstat.c:56 */
@@ -131,8 +142,13 @@ static inline spinlock_t *ds_ss_rstat_lock(struct cgroup_subsys *ss)
 static inline struct llist_head *ds_ss_lhead_cpu(struct cgroup_subsys *ss,
 						 int cpu)
 {
-	if (ss)
-		return per_cpu_ptr(ss->lhead, cpu);
+	if (ss) {
+		struct llist_head __percpu *lhead = READ_ONCE(ss->lhead);
+
+		if (unlikely(!lhead))
+			return NULL;
+		return per_cpu_ptr(lhead, cpu);
+	}
 	return per_cpu_ptr(&rstat_backlog_list, cpu);
 }
 
@@ -155,6 +171,11 @@ static void ds_css_update_tree(struct cgroup_subsys_state *css, int cpu)
 		}
 
 		rstatc = ds_css_rstat_cpu(css, cpu);
+		if (unlikely(!rstatc)) {
+			ds_rstat_hit("update_tree_null_rstat_cpu", cpu,
+				     &ds_rstat_null_rstat_cpu);
+			return;
+		}
 		parent = css->parent;
 
 		/*
@@ -171,6 +192,11 @@ static void ds_css_update_tree(struct cgroup_subsys_state *css, int cpu)
 		}
 
 		prstatc = ds_css_rstat_cpu(parent, cpu);
+		if (unlikely(!prstatc)) {
+			ds_rstat_hit("update_tree_parent_null_rstat_cpu", cpu,
+				     &ds_rstat_null_rstat_cpu);
+			return;
+		}
 		rstatc->updated_next = prstatc->updated_children;
 		prstatc->updated_children = css;
 
@@ -184,6 +210,12 @@ static void ds_css_process_update_tree(struct cgroup_subsys *ss, int cpu)
 {
 	struct llist_head *lhead = ds_ss_lhead_cpu(ss, cpu);
 	struct llist_node *lnode;
+
+	if (unlikely(!lhead)) {
+		ds_rstat_hit("process_tree_null_lhead", cpu,
+			     &ds_rstat_null_rstat_cpu);
+		return;
+	}
 
 	while ((lnode = llist_del_first_init(lhead))) {
 		struct css_rstat_cpu *rstatc;
@@ -233,9 +265,14 @@ next_level:
 
 		/* updated_next is parent cgroup terminated if !NULL */
 		while (child != parent) {
+			crstatc = ds_css_rstat_cpu(child, cpu);
+			if (unlikely(!crstatc)) {
+				ds_rstat_hit("push_null_rstat_cpu", cpu,
+					     &ds_rstat_null_rstat_cpu);
+				break;
+			}
 			child->rstat_flush_next = head;
 			head = child;
-			crstatc = ds_css_rstat_cpu(child, cpu);
 			grandchild = crstatc->updated_children;
 			if (unlikely(!grandchild)) {
 				ds_rstat_hit("push_null_grandchild", cpu,
@@ -281,6 +318,12 @@ static struct cgroup_subsys_state *ds_css_rstat_updated_list(
 
 	ds_css_process_update_tree(root->ss, cpu);
 
+	if (unlikely(!rstatc)) {
+		ds_rstat_hit("updated_list_root_null_rstat_cpu", cpu,
+			     &ds_rstat_null_rstat_cpu);
+		return NULL;
+	}
+
 	/* Return NULL if this subtree is not on-list */
 	if (!rstatc->updated_next)
 		return NULL;
@@ -295,6 +338,11 @@ static struct cgroup_subsys_state *ds_css_rstat_updated_list(
 		struct cgroup_subsys_state **nextp;
 
 		prstatc = ds_css_rstat_cpu(parent, cpu);
+		if (unlikely(!prstatc)) {
+			ds_rstat_hit("updated_list_parent_null_rstat_cpu", cpu,
+				     &ds_rstat_null_rstat_cpu);
+			return NULL;
+		}
 		nextp = &prstatc->updated_children;
 		while (*nextp != root) {
 			struct css_rstat_cpu *nrstatc;
@@ -307,6 +355,11 @@ static struct cgroup_subsys_state *ds_css_rstat_updated_list(
 				return NULL;
 			}
 			nrstatc = ds_css_rstat_cpu(*nextp, cpu);
+			if (unlikely(!nrstatc)) {
+				ds_rstat_hit("updated_list_next_null_rstat_cpu",
+					     cpu, &ds_rstat_null_rstat_cpu);
+				return NULL;
+			}
 			WARN_ON_ONCE(*nextp == parent);
 			nextp = &nrstatc->updated_next;
 		}
@@ -391,6 +444,12 @@ static void ds_cgroup_base_stat_flush(struct cgroup *cgrp, int cpu)
 	if (!parent)
 		return;
 
+	if (unlikely(!rstatbc)) {
+		ds_rstat_hit("base_stat_null_rstat_base_cpu", cpu,
+			     &ds_rstat_null_rstat_cpu);
+		return;
+	}
+
 	/* fetch the current per-cpu values */
 	do {
 		seq = __u64_stats_fetch_begin(&rstatbc->bsync);
@@ -410,8 +469,13 @@ static void ds_cgroup_base_stat_flush(struct cgroup *cgrp, int cpu)
 		ds_cgroup_base_stat_add(&parent->bstat, &delta);
 		ds_cgroup_base_stat_add(&cgrp->last_bstat, &delta);
 
-		delta = rstatbc->subtree_bstat;
 		prstatbc = ds_cgroup_rstat_base_cpu(parent, cpu);
+		if (unlikely(!prstatbc)) {
+			ds_rstat_hit("base_stat_parent_null_rstat_base_cpu",
+				     cpu, &ds_rstat_null_rstat_cpu);
+			return;
+		}
+		delta = rstatbc->subtree_bstat;
 		ds_cgroup_base_stat_sub(&delta, &rstatbc->last_subtree_bstat);
 		ds_cgroup_base_stat_add(&prstatbc->subtree_bstat, &delta);
 		ds_cgroup_base_stat_add(&rstatbc->last_subtree_bstat, &delta);
@@ -429,8 +493,8 @@ void ds_css_rstat_flush(struct cgroup_subsys_state *css)
 	bool is_self;
 
 	/* Guard: native css_is_self() dereferences css->cgroup (+0x00) first;
-	 * a NULL css would fault at 0x00 before rstat is even entered. */
-	if (unlikely(!css)) {
+	 * a NULL css or NULL css->cgroup would fault before rstat is entered. */
+	if (unlikely(!css || !css->cgroup)) {
 		ds_rstat_hit("flush_null_css", -1, &ds_rstat_flush_null_css);
 		return;
 	}
@@ -475,8 +539,14 @@ void ds_css_rstat_flush(struct cgroup_subsys_state *css)
 				ds_cgroup_base_stat_flush(pos->cgroup, cpu);
 				bpf_rstat_flush(pos->cgroup,
 						cgroup_parent(pos->cgroup), cpu);
-			} else
+			} else {
+				if (unlikely(!pos->ss->css_rstat_flush)) {
+					ds_rstat_hit("pos_null_flush_cb", cpu,
+						     &ds_rstat_pos_invalid_css);
+					continue;
+				}
 				pos->ss->css_rstat_flush(pos, cpu);
+			}
 		}
 		ds_css_rstat_unlock(css, cpu);
 		if (!cond_resched())
@@ -495,8 +565,8 @@ void ds_css_rstat_updated(struct cgroup_subsys_state *css, int cpu)
 	struct css_rstat_cpu *rstatc;
 	struct llist_node *self;
 
-	/* Guard: NULL css on the update path. */
-	if (unlikely(!css)) {
+	/* Guard: NULL css or NULL css->cgroup on the update path. */
+	if (unlikely(!css || !css->cgroup)) {
 		ds_rstat_hit("updated_null_css", cpu,
 			     &ds_rstat_updated_null_css);
 		return;
@@ -530,6 +600,11 @@ void ds_css_rstat_updated(struct cgroup_subsys_state *css, int cpu)
 		return;
 
 	rstatc = ds_css_rstat_cpu(css, cpu);
+	if (unlikely(!rstatc)) {
+		ds_rstat_hit("updated_null_rstat_cpu", cpu,
+			     &ds_rstat_null_rstat_cpu);
+		return;
+	}
 	/*
 	 * If already on list return. This check is racy and smp_mb() is needed
 	 * to pair it with the smp_mb() in css_process_update_tree() if the
@@ -538,6 +613,13 @@ void ds_css_rstat_updated(struct cgroup_subsys_state *css, int cpu)
 	 */
 	if (llist_on_list(&rstatc->lnode))
 		return;
+
+	lhead = ds_ss_lhead_cpu(css->ss, cpu);
+	if (unlikely(!lhead)) {
+		ds_rstat_hit("updated_null_lhead", cpu,
+			     &ds_rstat_null_rstat_cpu);
+		return;
+	}
 
 	/*
 	 * This function can be renentered by irqs and nmis for the same cgroup
@@ -560,6 +642,5 @@ void ds_css_rstat_updated(struct cgroup_subsys_state *css, int cpu)
 	if (!try_cmpxchg(&rstatc->lnode.next, &self, NULL))
 		return;
 
-	lhead = ds_ss_lhead_cpu(css->ss, cpu);
 	llist_add(&rstatc->lnode, lhead);
 }

@@ -125,6 +125,7 @@ static void ip6t_nat_unregister_lookups(struct net *net)
 	ops = xt_nat_net->nf_nat_ops;
 	if (!ops)
 		return;
+	xt_nat_net->nf_nat_ops = NULL;
 	for (i = 0; i < ARRAY_SIZE(nf_nat_ipv6_ops); i++)
 		ds_nf_nat_ipv6_unregister_fn(net, &ops[i]);
 	kfree(ops);

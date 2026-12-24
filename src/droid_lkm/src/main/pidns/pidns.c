@@ -183,15 +183,21 @@ __nocfi noinline struct pid_namespace *droid_lkm_pidns_create(struct pid_namespa
 	if (!parent)
 		parent = &init_pid_ns;
 
+	if (!try_module_get(THIS_MODULE))
+		return ERR_PTR(-ENODEV);
+
 #ifdef DROID_LKM_NATIVE_PID
 	if (droid_lkm_pid_use_native) {
 		ns = droid_native_create_pid_namespace(
 			droid_lkm_task_cred(current)->user_ns, parent);
-		if (IS_ERR(ns))
+		if (IS_ERR(ns)) {
+			module_put(THIS_MODULE);
 			return ns;
+		}
 		e = kzalloc(sizeof(*e), GFP_KERNEL);
 		if (!e) {
 			droid_native_put_pid_ns(ns);
+			module_put(THIS_MODULE);
 			return ERR_PTR(-ENOMEM);
 		}
 		e->ns = ns;
@@ -205,12 +211,16 @@ __nocfi noinline struct pid_namespace *droid_lkm_pidns_create(struct pid_namespa
 #endif
 
 	level = droid_lkm_pidns_level(parent) + 1;
-	if (level > MAX_PID_NS_LEVEL)
+	if (level > MAX_PID_NS_LEVEL) {
+		module_put(THIS_MODULE);
 		return ERR_PTR(-ENOSPC);
+	}
 
 	ns = kmem_cache_zalloc(droid_lkm_pidns_cachep, GFP_KERNEL);
-	if (!ns)
+	if (!ns) {
+		module_put(THIS_MODULE);
 		return ERR_PTR(-ENOMEM);
+	}
 
 	idr_init(droid_lkm_pidns_idr(ns));
 
@@ -262,6 +272,7 @@ out_inum:
 out_idr:
 	idr_destroy(droid_lkm_pidns_idr(ns));
 	kmem_cache_free(droid_lkm_pidns_cachep, ns);
+	module_put(THIS_MODULE);
 	return ERR_PTR(err);
 }
 
@@ -296,6 +307,8 @@ void droid_lkm_pidns_put(struct pid_namespace *ns)
 	unsigned long flags;
 
 	if (droid_lkm_pid_use_native) {
+		bool removed = false;
+
 		if (!ns || ns == &init_pid_ns)
 			return;
 		if (refcount_read(droid_lkm_pidns_refcount(ns)) == 1) {
@@ -304,12 +317,15 @@ void droid_lkm_pidns_put(struct pid_namespace *ns)
 				if (e->ns == ns) {
 					list_del_init(&e->node);
 					kfree(e);
+					removed = true;
 					break;
 				}
 			}
 			spin_unlock_irqrestore(&droid_lkm_pidns_lock, flags);
 		}
 		droid_native_put_pid_ns(ns);
+		if (removed)
+			module_put(THIS_MODULE);
 		return;
 	}
 #endif
@@ -343,7 +359,9 @@ bool droid_lkm_pidns_busy(void)
 
 	spin_lock_irqsave(&droid_lkm_pidns_lock, flags);
 	list_for_each_entry(e, &droid_lkm_pidns_list, node) {
-		if (!idr_is_empty(droid_lkm_pidns_idr(e->ns))) {
+		if (!idr_is_empty(droid_lkm_pidns_idr(e->ns)) ||
+		    refcount_read(droid_lkm_pidns_refcount(e->ns)) > 1 ||
+		    droid_lkm_ns_stashed(droid_lkm_pidns_ns(e->ns))) {
 			busy = true;
 			break;
 		}
@@ -428,30 +446,41 @@ void droid_lkm_reset_task_ns_refs(void)
 	rcu_read_unlock();
 }
 
+static DEFINE_SPINLOCK(droid_lkm_keepalive_lock);
 static bool droid_lkm_keepalive_held;
 
 void droid_lkm_keepalive_pin(void)
 {
-	if (droid_lkm_keepalive_held)
-		return;
+	unsigned long flags;
 
-	if (try_module_get(THIS_MODULE)) {
+	spin_lock_irqsave(&droid_lkm_keepalive_lock, flags);
+	if (!droid_lkm_keepalive_held && try_module_get(THIS_MODULE)) {
 		droid_lkm_keepalive_held = true;
 		droid_lkm_dbg("keepalive: pinned, rmmod will -EBUSY\n");
 	}
+	spin_unlock_irqrestore(&droid_lkm_keepalive_lock, flags);
 }
 
 void droid_lkm_keepalive_sync(void)
 {
-	bool busy = droid_lkm_pidns_busy() || droid_lkm_ipcns_busy();
+	bool busy = droid_lkm_pidns_busy() || droid_lkm_ipcns_busy() ||
+		    droid_lkm_any_task_ns_refs();
+	bool put = false;
+	unsigned long flags;
 
 	if (busy) {
 		droid_lkm_keepalive_pin();
 		return;
 	}
 
+	spin_lock_irqsave(&droid_lkm_keepalive_lock, flags);
 	if (droid_lkm_keepalive_held) {
 		droid_lkm_keepalive_held = false;
+		put = true;
+	}
+	spin_unlock_irqrestore(&droid_lkm_keepalive_lock, flags);
+
+	if (put) {
 		droid_lkm_dbg("keepalive: released\n");
 		module_put(THIS_MODULE);
 	}
@@ -459,10 +488,18 @@ void droid_lkm_keepalive_sync(void)
 
 void droid_lkm_keepalive_release(void)
 {
+	bool put = false;
+	unsigned long flags;
+
+	spin_lock_irqsave(&droid_lkm_keepalive_lock, flags);
 	if (droid_lkm_keepalive_held) {
 		droid_lkm_keepalive_held = false;
-		module_put(THIS_MODULE);
+		put = true;
 	}
+	spin_unlock_irqrestore(&droid_lkm_keepalive_lock, flags);
+
+	if (put)
+		module_put(THIS_MODULE);
 }
 
 static struct ns_common *droid_lkm_pidns_get_active(struct task_struct *task)

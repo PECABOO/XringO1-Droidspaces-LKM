@@ -32,7 +32,7 @@
 #include "live.h"
 #include <linux/module.h>
 #include <linux/kstrtox.h>
-#include <linux/mutex.h>
+#include <linux/spinlock.h>
 #include <linux/nsproxy.h>
 #include <linux/pid.h>
 #include <linux/sched/task.h>
@@ -40,7 +40,7 @@ extern const struct proc_ns_operations mntns_operations;
 extern bool ds_userns_trace;
 static void ds_userns_mnt_ns_release_raw(struct mnt_namespace *);
 
-static DEFINE_MUTEX(ds_userns_trace_lock);
+static DEFINE_SPINLOCK(ds_userns_trace_lock);
 static struct mnt_namespace *ds_userns_trace_target;
 static int ds_userns_trace_target_pid;
 
@@ -50,6 +50,7 @@ int ds_userns_trace_pid_set(const char *value, const struct kernel_param *param)
 	struct task_struct *task = NULL;
 	struct pid *pid;
 	int host_pid, ret;
+	unsigned long flags;
 
 	(void)param;
 	ret = kstrtoint(value, 0, &host_pid);
@@ -75,11 +76,11 @@ int ds_userns_trace_pid_set(const char *value, const struct kernel_param *param)
 		if (!new_ns)
 			return -ESRCH;
 	}
-	mutex_lock(&ds_userns_trace_lock);
+	spin_lock_irqsave(&ds_userns_trace_lock, flags);
 	old_ns = ds_userns_trace_target;
 	WRITE_ONCE(ds_userns_trace_target, new_ns);
 	WRITE_ONCE(ds_userns_trace_target_pid, host_pid);
-	mutex_unlock(&ds_userns_trace_lock);
+	spin_unlock_irqrestore(&ds_userns_trace_lock, flags);
 	if (old_ns)
 		ds_userns_mnt_ns_release(old_ns);
 	pr_info("trace target pid=%d mnt=%p\n", host_pid, new_ns);
@@ -96,21 +97,21 @@ int ds_userns_trace_pid_get(char *buffer, const struct kernel_param *param)
 void ds_userns_trace_mnt(const char *event, struct mnt_namespace *ns)
 {
 	struct mnt_namespace *target;
+	unsigned long flags;
 
 	if (!READ_ONCE(ds_userns_trace) || !ns)
 		return;
-	mutex_lock(&ds_userns_trace_lock);
+	spin_lock_irqsave(&ds_userns_trace_lock, flags);
 	target = ds_userns_trace_target;
-	if (target)
-		refcount_inc(&target->passive);
-	mutex_unlock(&ds_userns_trace_lock);
-	if (!target)
+	if (target == ns && !refcount_inc_not_zero(&target->passive))
+		target = NULL;
+	spin_unlock_irqrestore(&ds_userns_trace_lock, flags);
+	if (target != ns)
 		return;
-	if (target == ns)
-		pr_info("trace mnt event=%s task=%d comm=%s ns=%p id=%llu refs=%d passive=%d mounts=%u root=%p\n",
-			event, current->pid, current->comm, ns,
-			(unsigned long long)ns->ns.ns_id, ns_ref_read(ns),
-			refcount_read(&ns->passive), ns->nr_mounts, ns->root);
+	pr_info("trace mnt event=%s task=%d comm=%s ns=%p id=%llu refs=%d passive=%d mounts=%u root=%p\n",
+		event, current->pid, current->comm, ns,
+		(unsigned long long)ns->ns.ns_id, ns_ref_read(ns),
+		refcount_read(&ns->passive), ns->nr_mounts, ns->root);
 	ds_userns_mnt_ns_release_raw(target);
 }
 extern struct rw_semaphore namespace_sem;

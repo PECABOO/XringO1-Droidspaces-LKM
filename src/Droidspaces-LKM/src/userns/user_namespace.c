@@ -1410,6 +1410,9 @@ struct ns_common *ns_get_owner(struct ns_common *ns)
 	struct user_namespace *my_user_ns = current_user_ns();
 	struct user_namespace *owner, *p;
 
+	if (!ns || !ns->ops || !ns->ops->owner)
+		return ERR_PTR(-EPERM);
+
 	/* See if the owner is in the current user namespace */
 	owner = p = ns->ops->owner(ns);
 	for (;;) {
@@ -1468,16 +1471,16 @@ void ds_userns_core_exit(void)
 {
 	int live = atomic_read(&live_namespaces);
 
-	destroy_workqueue(userns_workqueue);
-	/* A namespace that outlived the module still holds a pointer to this
-	 * cache.  Destroying it here turns every later put_user_ns() into a
-	 * use-after-free, so leak the cache instead and let the last reference
-	 * release it.  The module is pinned until reboot in that case anyway.
+	/* A namespace that outlived the module still holds references to the
+	 * workqueue and slab cache.  Destroying either here turns a later
+	 * put_user_ns() into a use-after-free, so keep both when any namespace
+	 * is still live.  The module is pinned until reboot in that case anyway.
 	 */
 	if (live) {
-		pr_warn("ds_userns: %d user namespace(s) still live; keeping the slab cache to avoid a use-after-free\n",
+		pr_warn("ds_userns: %d user namespace(s) still live; keeping the workqueue and slab cache to avoid a use-after-free\n",
 			live);
 		return;
 	}
+	destroy_workqueue(userns_workqueue);
 	kmem_cache_destroy(user_ns_cachep);
 }

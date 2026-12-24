@@ -100,7 +100,8 @@ long ds_sbo_fsmount(const struct pt_regs *regs)
 
 	fc = fd_file(f)->private_data;
 	if (!ds_sbo_allowed_fs_context(fc->fs_type, FS_CONTEXT_FOR_MOUNT) ||
-	    fc->user_ns != current_user_ns()) { ret = -EOPNOTSUPP; goto err_unlock; }
+	    fc->user_ns != current_user_ns())
+		return -EOPNOTSUPP;
 
 	ret = mutex_lock_interruptible(&fc->uapi_mutex);
 	if (ret < 0)
