@@ -1,6 +1,6 @@
 **[简体中文](README.md)** · **English**
 
-# XRING O1 Droidspaces No-Flash-Boot Kernel Modules (`v1.2.6-antibrick` / `stable-nouserns-v1.2.6`)
+# XRING O1 Droidspaces No-Flash-Boot Kernel Modules (`v1.2.8-antibrick` / `stable-nouserns-v1.2.8`)
 
 **Authors: PECABOO & @ayyy7128** · Target device: Xiaomi Pad 7 Ultra (`jinghu` / XRING O1) · Android 17 / GKI `6.18.21`
 
@@ -9,7 +9,7 @@
 >
 > - **Never cross-flash kernels**: KernelSU `android17-6.18` `kg5` (XRING `6.18.21`) and `kg6` (`6.18.65`) are incompatible kernel branches. **Modules built for one strictly must not be flashed or loaded on the other.** These modules support only the two `6.18.21` kernels listed below; `uname -r` must match exactly — the wrong branch may reject the module or brick the device.
 > - **Premise & boundaries**: Intended for devices already set up with KernelSU (including **locked-bootloader temporary-root** setups), with **no `boot` / `init_boot` flashing and no partition modification or flashing**. Every module script contains zero `reboot` / `svc power reboot` / `setprop ctl.restart`.
-> - **Dual-level protection is not zero risk**: `v1.2.6-antibrick` provides **dual-level protection** — 8 `ds-preflight` gates plus the `ds-guard` boot fuse sentinel — but these are best-effort engineering mitigations only and **never guarantee zero risk or immunity from bricking**. Runtime LKM loading, inline hooks / kprobes / kCFI stubs, and kernel capability changes can still cause permanent bricking, bootloops, Kernel Panic / Oops / cold resets, data loss, voided warranty, broken OTA updates, unusable banking/payment/DRM/anti-cheat apps, and weakened security sandboxes. **Never use this on a primary device or any device with unbacked-up data**; back up offline and make sure you can recover before proceeding.
+> - **Dual-level protection is not zero risk**: `v1.2.8-antibrick` provides **dual-level protection** — 8 `ds-preflight` gates plus the `ds-guard` boot fuse sentinel — but these are best-effort engineering mitigations only and **never guarantee zero risk or immunity from bricking**. Runtime LKM loading, inline hooks / kprobes / kCFI stubs, and kernel capability changes can still cause permanent bricking, bootloops, Kernel Panic / Oops / cold resets, data loss, voided warranty, broken OTA updates, unusable banking/payment/DRM/anti-cheat apps, and weakened security sandboxes. **Never use this on a primary device or any device with unbacked-up data**; back up offline and make sure you can recover before proceeding.
 > - **Liability**: This is an unofficial community research and experimental project, unaffiliated with Xiaomi / XRING / Google / Linux / KernelSU / Droidspaces / Anland or any vendor or project. Third-party privilege-escalation methods, Anland compatibility builds, and external links are maintained independently and are not endorsed or warranted here. All source code, scripts, patches, and release artifacts are provided **AS IS**, without warranty of any kind, express or implied. Accessing, building, flashing, loading, or referencing anything in this repository means you understand and accept all risks and consequences personally; stop and delete everything if you disagree. For lawful personal research and testing on devices you own only.
 
 ## 1. Overview
@@ -33,7 +33,7 @@ The stable tier uses a 4-piece set: `droid_lkm.ko` + `ds_devtmpfs.ko` + `ds_ip6t
 
 ## 2. Tier Comparison
 
-| Item | Stable `xring_o1_droidspaces` (`stable-nouserns-v1.2.6`) | Enhanced `xring_o1_droidspaces_userns` (`v1.2.6-antibrick`) |
+| Item | Stable `xring_o1_droidspaces` (`stable-nouserns-v1.2.8`) | Enhanced `xring_o1_droidspaces_userns` (`v1.2.8-antibrick`) |
 |---|---|---|
 | Positioning | No USER_NS, 15 kernel hooks, auto-load at boot — stability first | Full USER_NS / PID / IPC, `droidspaces check` 35/35 |
 | Payloads | 4-piece set (`droid_lkm` + 3 helpers) | 5-piece set (`droidspaces_ns` + 4 helpers) |
@@ -72,7 +72,7 @@ Key kernel fixes (`patches/0001`–`0006`, applying cleanly with `-p1 -F0`): `00
 
 1. Ensure KernelSU is ready and `uname -r` exactly matches a Section 1 kernel string.
 2. If the other tier is installed, **disable/uninstall it first** (single-backend rule; stable over-the-top upgrades can install directly and are checked by Gate 7 at boot).
-3. KernelSU manager → "Modules" → "Install from storage": enhanced `xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip`, stable `xring-o1-droidspaces-stable-nouserns-v1.2.6-antibrick.zip`. The installer only verifies and **never loads a module**.
+3. KernelSU manager → "Modules" → "Install from storage": enhanced `xring-o1-droidspaces-userns-v35-v1.2.8-antibrick.zip`, stable `xring-o1-droidspaces-stable-nouserns-v1.2.8-antibrick.zip`. The installer only verifies and **never loads a module**.
 4. **Reboot once** as required by KernelSU (initiated by KernelSU, not by any module script).
 5. **Activate enhanced tier**: tap "Run" in the manager (or `sh $M/action.sh` / `sh $M/bin/ds-userns-on`, `M=/data/adb/modules/xring_o1_droidspaces_userns`). The stable tier auto-loads at boot with no manual activation.
 
@@ -90,23 +90,23 @@ dmesg | grep 'rstat guard' # verify rstat interception counter
 
 - **Anland desktop**: you must use the **`5.19` compatibility build `anland-consumer-compat-5.19.apk`** from [`collegeming/xring-o3-droidspaces-package` Releases](https://github.com/collegeming/xring-o3-droidspaces-package/releases); other versions cannot launch the desktop directly (and may trigger `stride=0` on `xring_gralloc`).
 - **Forensics**: after a cold reset read `/data/vendor/diag/last_kmsg`, and inspect `dmesg`, `rstat guard` counters, and `ds-guard breaker.log`.
-- **Old container `233/RUNTIME_DIRECTORY`**: fixed natively in `v1.2.6`; containers previously patched can run `bin/ds-fix-container-systemd <container> --revert`. The stable tier can still fix with `bin/ds-fix-container-systemd <container>`.
+- **Old container `233/RUNTIME_DIRECTORY`**: fixed natively in `v1.2.6+`; containers previously patched can run `bin/ds-fix-container-systemd <container> --revert`. The stable tier can still fix with `bin/ds-fix-container-systemd <container>`.
 - **Landscape desktop**: `settings put system accelerometer_rotation 0` + `settings put system user_rotation 1` (3200×2136 landscape stride meets Panfrost 64-byte alignment).
 - **Uninstall**: remove the module in KernelSU; `uninstall.sh` cleans sentinel directories. Loaded kernel code stays resident until the next boot; the script never attempts `rmmod`.
 - **4 LKM architecture limits (not bugs; need a directly flashed kernel)**: `tmpfs` xattr/ACL (`CONFIG_TMPFS_XATTR`/`POSIX_ACL`), `MEMCG_SWAP`, `nf_tables`, `br_netfilter`. Also: the host `adb shell` domain cannot create user namespaces due to SELinux (containers are unaffected); after load, `droidspaces_ns` and `ds_devtmpfs` cannot be `rmmod`'d; the `rstat` guard intercepts and counts rather than cures — an upstream kernel fix is still required.
 
 ## 5. Artifacts, Build & Tests
 
-Prebuilt `.zip` / `.ko` files **never enter git**; they are published on GitHub Releases ([`v1.2.6-antibrick`](https://github.com/PECABOO/XringO1-Droidspaces-LKM/releases/tag/v1.2.6-antibrick)):
+Prebuilt `.zip` / `.ko` files **never enter git**; they are published on GitHub Releases (staged locally pending device L0+L1 verification: `v1.2.8-antibrick`):
 
 | Asset | SHA-256 |
 |---|---|
-| `xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip` | `780fa8056a2d4948edd7fc7073fde95c77cd77fcca29c4cfd5198009863b9e65` |
-| `xring-o1-droidspaces-stable-nouserns-v1.2.6-antibrick.zip` | `40a813ad3b1b06a4445c73eb57f7e8044de89501d4d14e0fde7e7a0c99c1f652` |
-| Enhanced core payload `droidspaces-ns-o1-fuse-pidref-v35-current.ko` | `4035fd1cb95e974abaffeedc9a6b66c06d53c03a2596a22a918e6c4fe16ad103` |
+| `xring-o1-droidspaces-userns-v35-v1.2.8-antibrick.zip` | `f400c7cb3ff91c9ca822a15b90f7ab5df320909537fb6288e9c50aef3f32de3b` |
+| `xring-o1-droidspaces-stable-nouserns-v1.2.8-antibrick.zip` | `d43d65671a499dfa1f656b344bbee85cd47ea884c0b6dede5b5d1b423e0e0b45` |
+| Enhanced core payload `droidspaces-ns-o1-fuse-pidref-v35-current.ko` | `e891b7797e56ee56852588ca1895b680a4319b00f3c5f58affb1941cb105a73c` |
 
 - **Source & build**: full `GPL-2.0` source tree under `src/` (`Droidspaces-LKM/`, `droid_lkm/`, `jinghu-*`, `build-inputs/`, `tools/`). Build commands and ABI / kCFI / BTF / path-leak verification are in [`docs/BUILD-FROM-SOURCE.md`](docs/BUILD-FROM-SOURCE.md).
-- **Test gates**: `test-preflight.sh` **80/80**; `test-antibrick.sh` full-artifact mode **284/284** (fresh clone without binaries: **227 passed / 12 skipped / 0 failed**; SKIP = release artifacts or external reference tree absent); `scripts/tests/test-verify-ko-gki618.sh` **14/14**, plus a 6-module smoke run through `verify-ko-gki618.sh`.
+- **Test gates**: `test-preflight.sh` **87/87**; `test-antibrick.sh` full-artifact mode **277 passed / 4 skipped / 0 failed** (SKIP = legacy release archives absent); `scripts/tests/test-verify-ko-gki618.sh` **15 passed / 1 skipped / 0 failed**, plus all 6 modules passing `verify-ko-gki618.sh` **6/6**.
 
 ## 6. Acknowledgements
 

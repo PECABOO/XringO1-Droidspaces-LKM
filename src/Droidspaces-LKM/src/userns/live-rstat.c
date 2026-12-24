@@ -92,12 +92,36 @@ void ds_rstat_guard_dump(void)
 		atomic64_read(&ds_rstat_null_rstat_cpu));
 }
 
+/* Deferred warning recorded inside an IRQ-disabled rstat lock and emitted
+ * only after spin_unlock_irq() re-enables local IRQs. */
+struct ds_rstat_pending {
+	const char *site;
+	u64 total;
+};
+
+static void ds_rstat_warn(const char *site, int cpu, u64 total)
+{
+	pr_warn_ratelimited("rstat guard %s: inconsistent rstat css rejected on cpu=%d, total_hits=%llu; oops suppressed\n",
+			    site, cpu, total);
+}
+
+static void ds_rstat_record(struct ds_rstat_pending *pend, const char *site,
+			    atomic64_t *ctr)
+{
+	u64 total = atomic64_add_return(1, ctr);
+
+	if (pend && !pend->site) {
+		pend->site = site;
+		pend->total = total;
+	}
+}
+
 static void ds_rstat_hit(const char *site, int cpu, atomic64_t *ctr)
 {
 	u64 total = atomic64_add_return(1, ctr);
 
-	pr_warn_ratelimited("rstat guard %s: inconsistent rstat css rejected on cpu=%d, total_hits=%llu; oops suppressed\n",
-			    site, cpu, total);
+	if (!irqs_disabled())
+		ds_rstat_warn(site, cpu, total);
 }
 
 /* kernel/cgroup/rstat.c:36 */
@@ -156,7 +180,8 @@ static inline struct llist_head *ds_ss_lhead_cpu(struct cgroup_subsys *ss,
  * kernel/cgroup/rstat.c:128 __css_process_update_tree(), with a NULL guard on
  * the walk head (candidate B, defense in depth behind the backlog guard).
  */
-static void ds_css_update_tree(struct cgroup_subsys_state *css, int cpu)
+static void ds_css_update_tree(struct cgroup_subsys_state *css, int cpu,
+			       struct ds_rstat_pending *pend)
 {
 	/* put @css and all ancestors on the corresponding updated lists */
 	while (true) {
@@ -165,15 +190,15 @@ static void ds_css_update_tree(struct cgroup_subsys_state *css, int cpu)
 		struct css_rstat_cpu *prstatc;
 
 		if (unlikely(!css)) {
-			ds_rstat_hit("update_tree_null_css", cpu,
-				     &ds_rstat_backlog_owner_null);
+			ds_rstat_record(pend, "update_tree_null_css",
+					&ds_rstat_backlog_owner_null);
 			return;
 		}
 
 		rstatc = ds_css_rstat_cpu(css, cpu);
 		if (unlikely(!rstatc)) {
-			ds_rstat_hit("update_tree_null_rstat_cpu", cpu,
-				     &ds_rstat_null_rstat_cpu);
+			ds_rstat_record(pend, "update_tree_null_rstat_cpu",
+					&ds_rstat_null_rstat_cpu);
 			return;
 		}
 		parent = css->parent;
@@ -193,8 +218,8 @@ static void ds_css_update_tree(struct cgroup_subsys_state *css, int cpu)
 
 		prstatc = ds_css_rstat_cpu(parent, cpu);
 		if (unlikely(!prstatc)) {
-			ds_rstat_hit("update_tree_parent_null_rstat_cpu", cpu,
-				     &ds_rstat_null_rstat_cpu);
+			ds_rstat_record(pend, "update_tree_parent_null_rstat_cpu",
+					&ds_rstat_null_rstat_cpu);
 			return;
 		}
 		rstatc->updated_next = prstatc->updated_children;
@@ -206,14 +231,15 @@ static void ds_css_update_tree(struct cgroup_subsys_state *css, int cpu)
 
 /* kernel/cgroup/rstat.c:157 css_process_update_tree(), with the owner NULL
  * guard (candidate B: a stale/zeroed per-cpu backlog node). */
-static void ds_css_process_update_tree(struct cgroup_subsys *ss, int cpu)
+static void ds_css_process_update_tree(struct cgroup_subsys *ss, int cpu,
+				       struct ds_rstat_pending *pend)
 {
 	struct llist_head *lhead = ds_ss_lhead_cpu(ss, cpu);
 	struct llist_node *lnode;
 
 	if (unlikely(!lhead)) {
-		ds_rstat_hit("process_tree_null_lhead", cpu,
-			     &ds_rstat_null_rstat_cpu);
+		ds_rstat_record(pend, "process_tree_null_lhead",
+				&ds_rstat_null_rstat_cpu);
 		return;
 	}
 
@@ -225,12 +251,12 @@ static void ds_css_process_update_tree(struct cgroup_subsys *ss, int cpu)
 		owner = rstatc->owner;
 
 		if (unlikely(!owner)) {
-			ds_rstat_hit("backlog_owner_null", cpu,
-				     &ds_rstat_backlog_owner_null);
+			ds_rstat_record(pend, "backlog_owner_null",
+					&ds_rstat_backlog_owner_null);
 			continue;
 		}
 
-		ds_css_update_tree(owner, cpu);
+		ds_css_update_tree(owner, cpu, pend);
 	}
 }
 
@@ -241,7 +267,8 @@ static void ds_css_process_update_tree(struct cgroup_subsys *ss, int cpu)
  */
 static struct cgroup_subsys_state *ds_css_rstat_push_children(
 		struct cgroup_subsys_state *head,
-		struct cgroup_subsys_state *child, int cpu)
+		struct cgroup_subsys_state *child, int cpu,
+		struct ds_rstat_pending *pend)
 {
 	struct cgroup_subsys_state *cnext = child;	/* Next head of child css level */
 	struct cgroup_subsys_state *ghead = NULL;	/* Head of grandchild css level */
@@ -267,16 +294,16 @@ next_level:
 		while (child != parent) {
 			crstatc = ds_css_rstat_cpu(child, cpu);
 			if (unlikely(!crstatc)) {
-				ds_rstat_hit("push_null_rstat_cpu", cpu,
-					     &ds_rstat_null_rstat_cpu);
+				ds_rstat_record(pend, "push_null_rstat_cpu",
+						&ds_rstat_null_rstat_cpu);
 				break;
 			}
 			child->rstat_flush_next = head;
 			head = child;
 			grandchild = crstatc->updated_children;
 			if (unlikely(!grandchild)) {
-				ds_rstat_hit("push_null_grandchild", cpu,
-					     &ds_rstat_push_null_css);
+				ds_rstat_record(pend, "push_null_grandchild",
+						&ds_rstat_push_null_css);
 			} else if (grandchild != child) {
 				/* Push the grand child to the next level */
 				crstatc->updated_children = child;
@@ -287,8 +314,8 @@ next_level:
 			if (unlikely(!child && parent)) {
 				/* A truncated chain: stop instead of dereferencing
 				 * child->rstat_flush_next in the loop header. */
-				ds_rstat_hit("push_null_child", cpu,
-					     &ds_rstat_walk_null_link);
+				ds_rstat_record(pend, "push_null_child",
+						&ds_rstat_walk_null_link);
 				break;
 			}
 			crstatc->updated_next = NULL;
@@ -311,16 +338,17 @@ next_level:
  * leaked (the guard sits inside the already-locked region).
  */
 static struct cgroup_subsys_state *ds_css_rstat_updated_list(
-		struct cgroup_subsys_state *root, int cpu)
+		struct cgroup_subsys_state *root, int cpu,
+		struct ds_rstat_pending *pend)
 {
 	struct css_rstat_cpu *rstatc = ds_css_rstat_cpu(root, cpu);
 	struct cgroup_subsys_state *head = NULL, *parent, *child;
 
-	ds_css_process_update_tree(root->ss, cpu);
+	ds_css_process_update_tree(root->ss, cpu, pend);
 
 	if (unlikely(!rstatc)) {
-		ds_rstat_hit("updated_list_root_null_rstat_cpu", cpu,
-			     &ds_rstat_null_rstat_cpu);
+		ds_rstat_record(pend, "updated_list_root_null_rstat_cpu",
+				&ds_rstat_null_rstat_cpu);
 		return NULL;
 	}
 
@@ -339,8 +367,8 @@ static struct cgroup_subsys_state *ds_css_rstat_updated_list(
 
 		prstatc = ds_css_rstat_cpu(parent, cpu);
 		if (unlikely(!prstatc)) {
-			ds_rstat_hit("updated_list_parent_null_rstat_cpu", cpu,
-				     &ds_rstat_null_rstat_cpu);
+			ds_rstat_record(pend, "updated_list_parent_null_rstat_cpu",
+					&ds_rstat_null_rstat_cpu);
 			return NULL;
 		}
 		nextp = &prstatc->updated_children;
@@ -350,14 +378,14 @@ static struct cgroup_subsys_state *ds_css_rstat_updated_list(
 			/* Guard (candidate A): a NULL link in a documented
 			 * parent-terminated chain is a torn-down css. */
 			if (unlikely(!*nextp)) {
-				ds_rstat_hit("updated_children_null_link", cpu,
-					     &ds_rstat_walk_null_link);
+				ds_rstat_record(pend, "updated_children_null_link",
+						&ds_rstat_walk_null_link);
 				return NULL;
 			}
 			nrstatc = ds_css_rstat_cpu(*nextp, cpu);
 			if (unlikely(!nrstatc)) {
-				ds_rstat_hit("updated_list_next_null_rstat_cpu",
-					     cpu, &ds_rstat_null_rstat_cpu);
+				ds_rstat_record(pend, "updated_list_next_null_rstat_cpu",
+						&ds_rstat_null_rstat_cpu);
 				return NULL;
 			}
 			WARN_ON_ONCE(*nextp == parent);
@@ -374,7 +402,7 @@ static struct cgroup_subsys_state *ds_css_rstat_updated_list(
 	child = rstatc->updated_children;
 	rstatc->updated_children = root;
 	if (child && child != root)
-		head = ds_css_rstat_push_children(head, child, cpu);
+		head = ds_css_rstat_push_children(head, child, cpu, pend);
 
 	return head;
 }
@@ -432,7 +460,8 @@ static void ds_cgroup_base_stat_sub(struct cgroup_base_stat *dst_bstat,
 
 /* kernel/cgroup/rstat.c:537 cgroup_base_stat_flush().  @cgrp is guarded by the
  * caller (a NULL pos->cgroup never reaches the +0x390 rstat_base_cpu load). */
-static void ds_cgroup_base_stat_flush(struct cgroup *cgrp, int cpu)
+static void ds_cgroup_base_stat_flush(struct cgroup *cgrp, int cpu,
+				      struct ds_rstat_pending *pend)
 {
 	struct cgroup_rstat_base_cpu *rstatbc = ds_cgroup_rstat_base_cpu(cgrp, cpu);
 	struct cgroup *parent = cgroup_parent(cgrp);
@@ -445,8 +474,8 @@ static void ds_cgroup_base_stat_flush(struct cgroup *cgrp, int cpu)
 		return;
 
 	if (unlikely(!rstatbc)) {
-		ds_rstat_hit("base_stat_null_rstat_base_cpu", cpu,
-			     &ds_rstat_null_rstat_cpu);
+		ds_rstat_record(pend, "base_stat_null_rstat_base_cpu",
+				&ds_rstat_null_rstat_cpu);
 		return;
 	}
 
@@ -471,8 +500,9 @@ static void ds_cgroup_base_stat_flush(struct cgroup *cgrp, int cpu)
 
 		prstatbc = ds_cgroup_rstat_base_cpu(parent, cpu);
 		if (unlikely(!prstatbc)) {
-			ds_rstat_hit("base_stat_parent_null_rstat_base_cpu",
-				     cpu, &ds_rstat_null_rstat_cpu);
+			ds_rstat_record(pend,
+					"base_stat_parent_null_rstat_base_cpu",
+					&ds_rstat_null_rstat_cpu);
 			return;
 		}
 		delta = rstatbc->subtree_bstat;
@@ -514,10 +544,11 @@ void ds_css_rstat_flush(struct cgroup_subsys_state *css)
 	might_sleep();
 	for_each_possible_cpu(cpu) {
 		struct cgroup_subsys_state *pos;
+		struct ds_rstat_pending pend = { };
 
 		/* Reacquire for each CPU to avoid disabling IRQs too long */
 		ds_css_rstat_lock(css, cpu);
-		pos = ds_css_rstat_updated_list(css, cpu);
+		pos = ds_css_rstat_updated_list(css, cpu, &pend);
 		for (; pos; pos = pos->rstat_flush_next) {
 			/* Guards: a css inside the flushed subtree whose
 			 * release already started (or whose rstat state is
@@ -526,29 +557,31 @@ void ds_css_rstat_flush(struct cgroup_subsys_state *css)
 			 * the callbacks resolves to garbage percpu memory that
 			 * produced the field NULLs in the first place. */
 			if (unlikely(!pos->cgroup || (!pos->ss && !is_self))) {
-				ds_rstat_hit("pos_invalid_css", cpu,
-					     &ds_rstat_pos_invalid_css);
+				ds_rstat_record(&pend, "pos_invalid_css",
+						&ds_rstat_pos_invalid_css);
 				continue;
 			}
-			if (unlikely(pos->flags & CSS_RELEASED)) {
-				ds_rstat_hit("pos_released_css", cpu,
-					     &ds_rstat_pos_released_css);
+			if (unlikely(pos != css && (pos->flags & CSS_RELEASED))) {
+				ds_rstat_record(&pend, "pos_released_css",
+						&ds_rstat_pos_released_css);
 				continue;
 			}
 			if (is_self) {
-				ds_cgroup_base_stat_flush(pos->cgroup, cpu);
+				ds_cgroup_base_stat_flush(pos->cgroup, cpu, &pend);
 				bpf_rstat_flush(pos->cgroup,
 						cgroup_parent(pos->cgroup), cpu);
 			} else {
 				if (unlikely(!pos->ss->css_rstat_flush)) {
-					ds_rstat_hit("pos_null_flush_cb", cpu,
-						     &ds_rstat_pos_invalid_css);
+					ds_rstat_record(&pend, "pos_null_flush_cb",
+							&ds_rstat_pos_invalid_css);
 					continue;
 				}
 				pos->ss->css_rstat_flush(pos, cpu);
 			}
 		}
 		ds_css_rstat_unlock(css, cpu);
+		if (unlikely(pend.site))
+			ds_rstat_warn(pend.site, cpu, pend.total);
 		if (!cond_resched())
 			cpu_relax();
 	}

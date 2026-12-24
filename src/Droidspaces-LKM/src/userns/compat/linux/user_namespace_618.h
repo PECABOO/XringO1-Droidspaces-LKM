@@ -182,7 +182,9 @@ static inline struct user_namespace *ds_user_namespace_normalize(
 {
 	if (!ns)
 		return NULL;
-	if (ns == &init_user_ns || READ_ONCE(ns->level) == 0)
+	if (likely(ns == &init_user_ns))
+		return ns;
+	if (READ_ONCE(ns->level) == 0)
 		return &init_user_ns;
 	if (is_vmalloc_addr(ns)) {
 		struct page *page = vmalloc_to_page(ns);

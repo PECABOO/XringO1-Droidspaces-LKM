@@ -24,7 +24,7 @@ check_hash() {
     actual=$(ds_sha256 "$MODPATH/$1")
     [ "$actual" = "$2" ] || abort "! $1 校验失败。"
 }
-check_hash kernel/droidspaces-ns-o1-fuse-pidref-v35-current.ko c3c9ff0cacec28b54b3565c1eaf390db8a44867bb38eacaa89a7bb5fb12a4e38
+check_hash kernel/droidspaces-ns-o1-fuse-pidref-v35-current.ko e891b7797e56ee56852588ca1895b680a4319b00f3c5f58affb1941cb105a73c
 check_hash kernel/ds_xt_addrtype-kallrecon-g284-diag.ko bd923c8922b860de01bb4b189c7882265318c3d386331d0a96c8240edf2ea4e0
 check_hash kernel/ds_ip6table_nat.ko d6fb3d512cfe111f5af916551a87f7ccb3f538e7ce6791bc7edc2f392a5b47bf
 check_hash kernel/ds_devtmpfs.ko d0dec51ba05aabe96ee1dc59ce9065426a528ac18e0ea83b806721d44967df0c
@@ -64,7 +64,7 @@ ui_print '- 载荷：5 个 .ko（USER_NS v35 + ds_xt_addrtype + ds_ip6table_nat 
 ui_print '- 正在执行安装前预检（不会加载任何内核模块）……'
 if "$MODPATH/bin/ds-preflight" --root "${DS_ROOT:-}" --config "$MODPATH/etc/preflight.conf" --no-backend-check \
     --payload "$MODPATH/kernel/droidspaces-ns-o1-fuse-pidref-v35-current.ko" \
-    --payload-sha256 c3c9ff0cacec28b54b3565c1eaf390db8a44867bb38eacaa89a7bb5fb12a4e38 \
+    --payload-sha256 e891b7797e56ee56852588ca1895b680a4319b00f3c5f58affb1941cb105a73c \
     >"$MODPATH/preflight.log" 2>&1; then
     ui_print '- 预检通过：安装期闸门全部放行。'
 else

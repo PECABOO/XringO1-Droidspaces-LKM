@@ -16,6 +16,8 @@ struct ds_ipc_task *ds_ipc_task_find(struct task_struct *task)
 {
 	struct ds_ipc_task *state;
 	unsigned long flags;
+	if (likely(atomic_read_acquire(&ds_ipc_task_live) == 0))
+		return NULL;
 	spin_lock_irqsave(&task_states_lock, flags);
 	hash_for_each_possible(task_states, state, node, (unsigned long)task) {
 		if (state->task == task) {
@@ -39,8 +41,11 @@ void ds_ipc_task_install(struct ds_ipc_task *state, struct task_struct *task)
 	state->task = task;
 	INIT_LIST_HEAD(&state->shm_clist);
 	spin_lock_irqsave(&task_states_lock, flags);
-	hash_add(task_states, &state->node, (unsigned long)task);
+	/* Publish non-zero count before exposing the entry so concurrent
+	 * do_exit() can never skip the lock while an entry is live. */
 	atomic_inc(&ds_ipc_task_live);
+	smp_mb__after_atomic();
+	hash_add(task_states, &state->node, (unsigned long)task);
 	spin_unlock_irqrestore(&task_states_lock, flags);
 }
 
@@ -57,8 +62,11 @@ struct ds_ipc_task *ds_ipc_task_get_current(void)
 
 void ds_ipc_task_release(struct task_struct *task)
 {
-	struct ds_ipc_task *state = ds_ipc_task_find(task);
+	struct ds_ipc_task *state;
 	unsigned long flags;
+	if (likely(atomic_read_acquire(&ds_ipc_task_live) == 0))
+		return;
+	state = ds_ipc_task_find(task);
 	if (!state)
 		return;
 	WARN_ON(state->undo_list || !list_empty(&state->shm_clist));

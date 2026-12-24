@@ -27,7 +27,7 @@ ZIP_TIME = (2026, 12, 8, 0, 0, 0)
 
 STABLE = {
     "dir": MODULES / "stable",
-    "zip": "xring-o1-droidspaces-stable-nouserns-v1.2.7-antibrick.zip",
+    "zip": "xring-o1-droidspaces-stable-nouserns-v1.2.8-antibrick.zip",
     "id": "xring_o1_droidspaces",
     "payloads": {
         "droid_lkm.ko": "320604dbb7d34a7ab91ff297572f502463d9081ab42de1aef61dd57252a12ae0",
@@ -36,16 +36,16 @@ STABLE = {
         "ds_macvlan.ko": "7a88b8a47190b6a5dcb3931f55eba34dd1d251e73c63b42a7a42d266bd7c3f8c",
     },
     "forbidden_payloads": ("droidspaces-ns", "ds_xt_addrtype"),
-    "version": ("stable-nouserns-v1.2.7", 1270),
+    "version": ("stable-nouserns-v1.2.8", 1280),
 }
 
 USERNS = {
     "dir": MODULES / "userns",
-    "zip": "xring-o1-droidspaces-userns-v35-v1.2.7-antibrick.zip",
+    "zip": "xring-o1-droidspaces-userns-v35-v1.2.8-antibrick.zip",
     "id": "xring_o1_droidspaces_userns",
     "payloads": {
         "droidspaces-ns-o1-fuse-pidref-v35-current.ko":
-            "c3c9ff0cacec28b54b3565c1eaf390db8a44867bb38eacaa89a7bb5fb12a4e38",
+            "e891b7797e56ee56852588ca1895b680a4319b00f3c5f58affb1941cb105a73c",
         "ds_xt_addrtype-kallrecon-g284-diag.ko":
             "bd923c8922b860de01bb4b189c7882265318c3d386331d0a96c8240edf2ea4e0",
         "ds_ip6table_nat.ko":
@@ -57,7 +57,7 @@ USERNS = {
     },
     # droid_lkm is the stable tier's own payload and must never appear here.
     "forbidden_payloads": ("droid_lkm.ko",),
-    "version": ("v1.2.7-antibrick", 1270),
+    "version": ("v1.2.8-antibrick", 1280),
 }
 
 # Load order verified on the stock boot_b + v35 device (M2 report, section 11).

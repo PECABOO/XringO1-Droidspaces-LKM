@@ -1,6 +1,6 @@
 **[English](README.en.md)** · **简体中文**
 
-# 玄戒 O1 Droidspaces 免刷 boot 内核模块（`v1.2.6-antibrick` / `stable-nouserns-v1.2.6`）
+# 玄戒 O1 Droidspaces 免刷 boot 内核模块（`v1.2.8-antibrick` / `stable-nouserns-v1.2.8`）
 
 **作者：PECABOO & @ayyy7128** · 适用设备：小米平板 7 Ultra（`jinghu` / 玄戒 O1）· Android 17 / GKI `6.18.21`
 
@@ -9,7 +9,7 @@
 >
 > - **内核严禁混刷**：KernelSU `android17-6.18` 的 **`kg5`（玄戒 `6.18.21`）** 与 **`kg6`（`6.18.65`）** 属于互不兼容的内核分支，**严格不可混刷/交叉加载**；本仓库模块只适用于下节列出的两条 `6.18.21` 内核版本，`uname -r` 必须逐字匹配，刷错轻则拒载、重则变砖。
 > - **前提与边界**：本项目面向已具备 KernelSU 环境的设备（含**锁 BL 临时 root** 方案），**免刷 `boot` / `init_boot`，不修改、不刷写任何分区**；全部模块脚本零 `reboot` / `svc power reboot` / `setprop ctl.restart`。
-> - **双级保护不等于零风险**：`v1.2.6-antibrick` 提供**双级保护**——`ds-preflight` 8 道预检闸门 + `ds-guard` 开机熔断哨兵——但均为尽力而为的工程缓解，**绝不承诺零风险或保证不变砖**。本项目涉及运行时 LKM 加载、inline hook / kprobe / kCFI 打桩与内核能力修改，仍可能导致永久变砖、无限重启、Kernel Panic / Oops / 冷复位、数据丢失、保修与 OTA 失效、支付/银行/DRM/反作弊类应用不可用及安全沙箱弱化。**严禁在主力机或存有未备份数据的设备上使用**；请先离线备份并确认具备救砖能力。
+> - **双级保护不等于零风险**：`v1.2.8-antibrick` 提供**双级保护**——`ds-preflight` 8 道预检闸门 + `ds-guard` 开机熔断哨兵——但均为尽力而为的工程缓解，**绝不承诺零风险或保证不变砖**。本项目涉及运行时 LKM 加载、inline hook / kprobe / kCFI 打桩与内核能力修改，仍可能导致永久变砖、无限重启、Kernel Panic / Oops / 冷复位、数据丢失、保修与 OTA 失效、支付/银行/DRM/反作弊类应用不可用及安全沙箱弱化。**严禁在主力机或存有未备份数据的设备上使用**；请先离线备份并确认具备救砖能力。
 > - **免责**：本项目为非官方社区研究与实验项目，与 Xiaomi / XRING / Google / Linux / KernelSU / Droidspaces / Anland 等厂商及项目无隶属、授权或背书关系；第三方提权方案、Anland 兼容包及外链均由第三方独立维护，本项目不作担保。全部源码、脚本、补丁与 Release 产物按 **AS IS** 提供，不附带任何明示或默示担保；使用、编译、刷入或参考本仓库任一内容即视为已知悉并自行承担全部风险与后果，不同意请立即停止并删除全部相关文件。仅限合法个人研究及自有设备测试，严禁违法或未授权用途。
 
 ## 1. 项目概览
@@ -33,7 +33,7 @@
 
 ## 2. 双档对比
 
-| 项目 | 稳定档 `xring_o1_droidspaces`（`stable-nouserns-v1.2.6`） | 增强档 `xring_o1_droidspaces_userns`（`v1.2.6-antibrick`） |
+| 项目 | 稳定档 `xring_o1_droidspaces`（`stable-nouserns-v1.2.8`） | 增强档 `xring_o1_droidspaces_userns`（`v1.2.8-antibrick`） |
 |---|---|---|
 | 定位 | 零 USER_NS、15 个内核 hook、开机自动加载，求稳 | USER_NS / PID / IPC 齐全，`droidspaces check` 35/35 |
 | 载荷 | 4 件套（`droid_lkm` + 3 辅助模块） | 5 件套（`droidspaces_ns` + 4 辅助模块） |
@@ -72,7 +72,7 @@
 
 1. 确认 KernelSU 已就位，`uname -r` 与第 1 节内核串逐字匹配；
 2. 若已装另一档模块，**先禁用/卸载**（单后端互斥；稳定档覆盖升级可直接安装，开机时 Gate 7 把关）；
-3. KernelSU 管理器 →「模块」→「从本地安装」选择 Release ZIP：增强档 `xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip`，稳定档 `xring-o1-droidspaces-stable-nouserns-v1.2.6-antibrick.zip`。安装期只校验、**不加载任何模块**；
+3. KernelSU 管理器 →「模块」→「从本地安装」选择 Release ZIP：增强档 `xring-o1-droidspaces-userns-v35-v1.2.8-antibrick.zip`，稳定档 `xring-o1-droidspaces-stable-nouserns-v1.2.8-antibrick.zip`。安装期只校验、**不加载任何模块**；
 4. 按 KernelSU 要求**重启一次**（由 KernelSU 发起，非模块脚本）；
 5. **增强档激活**：管理器点「运行」（或 `sh $M/action.sh` / `sh $M/bin/ds-userns-on`，`M=/data/adb/modules/xring_o1_droidspaces_userns`）；稳定档开机自动加载，无需手动激活。
 
@@ -90,23 +90,23 @@ dmesg | grep 'rstat guard' # 验证 rstat 拦截计数
 
 - **Anland 桌面**：必须使用 [`collegeming/xring-o3-droidspaces-package` Releases](https://github.com/collegeming/xring-o3-droidspaces-package/releases) 的 **`5.19` 兼容版 `anland-consumer-compat-5.19.apk`**，其他版本无法直接启动桌面（且可能在 `xring_gralloc` 触发 `stride=0`）。
 - **异常取证**：冷复位后读取 `/data/vendor/diag/last_kmsg`，结合 `dmesg`、`rstat guard` 计数与 `ds-guard breaker.log` 分析。
-- **旧容器 `233/RUNTIME_DIRECTORY`**：`v1.2.6` 已原生根治；此前打过 drop-in 的旧容器可执行 `bin/ds-fix-container-systemd <容器名> --revert` 清理。稳定档仍可用 `bin/ds-fix-container-systemd <容器名>` 修复。
+- **旧容器 `233/RUNTIME_DIRECTORY`**：`v1.2.6+` 已原生根治；此前打过 drop-in 的旧容器可执行 `bin/ds-fix-container-systemd <容器名> --revert` 清理。稳定档仍可用 `bin/ds-fix-container-systemd <容器名>` 修复。
 - **横屏桌面**：`settings put system accelerometer_rotation 0` + `settings put system user_rotation 1`（3200×2136 横屏 stride 满足 Panfrost 64B 对齐）。
 - **卸载**：KernelSU 中移除模块，`uninstall.sh` 清理哨兵目录；已载入内核代码需下次开机释放，脚本不会尝试 `rmmod`。
 - **4 项 LKM 架构上限（非 bug，需直刷内核）**：`tmpfs` xattr/ACL（`CONFIG_TMPFS_XATTR`/`POSIX_ACL`）、`MEMCG_SWAP`、`nf_tables`、`br_netfilter`。另：宿主 `adb shell` 域受 SELinux 限制不能建 user namespace（容器内不受影响）；`droidspaces_ns` 与 `ds_devtmpfs` 载入后无法 `rmmod`；`rstat` 防护为拦截与计数，根治仍需上游内核补丁。
 
 ## 5. 产物、构建与测试
 
-预编译 `.zip` / `.ko` **不进入 git**，统一发布于 GitHub Releases（[`v1.2.6-antibrick`](https://github.com/PECABOO/XringO1-Droidspaces-LKM/releases/tag/v1.2.6-antibrick)）：
+预编译 `.zip` / `.ko` **不进入 git**，统一发布于 GitHub Releases（当前本地暂存待真机 L0+L1 验证：`v1.2.8-antibrick`）：
 
 | 资产 | SHA-256 |
 |---|---|
-| `xring-o1-droidspaces-userns-v35-v1.2.6-antibrick.zip` | `780fa8056a2d4948edd7fc7073fde95c77cd77fcca29c4cfd5198009863b9e65` |
-| `xring-o1-droidspaces-stable-nouserns-v1.2.6-antibrick.zip` | `40a813ad3b1b06a4445c73eb57f7e8044de89501d4d14e0fde7e7a0c99c1f652` |
-| 增强档核心载荷 `droidspaces-ns-o1-fuse-pidref-v35-current.ko` | `4035fd1cb95e974abaffeedc9a6b66c06d53c03a2596a22a918e6c4fe16ad103` |
+| `xring-o1-droidspaces-userns-v35-v1.2.8-antibrick.zip` | `f400c7cb3ff91c9ca822a15b90f7ab5df320909537fb6288e9c50aef3f32de3b` |
+| `xring-o1-droidspaces-stable-nouserns-v1.2.8-antibrick.zip` | `d43d65671a499dfa1f656b344bbee85cd47ea884c0b6dede5b5d1b423e0e0b45` |
+| 增强档核心载荷 `droidspaces-ns-o1-fuse-pidref-v35-current.ko` | `e891b7797e56ee56852588ca1895b680a4319b00f3c5f58affb1941cb105a73c` |
 
 - **源码与构建**：完整 `GPL-2.0` 源码树在 `src/`（`Droidspaces-LKM/`、`droid_lkm/`、`jinghu-*`、`build-inputs/`、`tools/`）；构建命令、ABI / kCFI / BTF / 路径零泄漏检查见 [`docs/BUILD-FROM-SOURCE.md`](docs/BUILD-FROM-SOURCE.md)。
-- **测试门禁**：`test-preflight.sh` **80/80**；`test-antibrick.sh` 全量产物模式 **284/284**（fresh clone 无二进制时 **227 passed / 12 skipped / 0 failed**，SKIP 为 Release 产物/外部参考树不在场）；`scripts/tests/test-verify-ko-gki618.sh` **14/14**，并对全部 6 个模块通过 `verify-ko-gki618.sh` 冒烟。
+- **测试门禁**：`test-preflight.sh` **87/87**；`test-antibrick.sh` 全量产物模式 **277 passed / 4 skipped / 0 failed**（SKIP 为历史归档包不在场）；`scripts/tests/test-verify-ko-gki618.sh` **15 passed / 1 skipped / 0 failed**，并对全部 6 个模块通过 `verify-ko-gki618.sh` **6/6**。
 
 ## 6. 致谢 / Acknowledgements
 

@@ -18,6 +18,7 @@ struct ds_perf_ref {
 };
 static DEFINE_HASHTABLE(perf_refs, 8);
 static DEFINE_SPINLOCK(perf_refs_lock);
+static atomic_t perf_refs_live = ATOMIC_INIT(0);
 
 struct perf_event *ds_perf_event_alloc(struct perf_event_attr *attr, int cpu,
 	struct task_struct *task, struct perf_event *leader, struct perf_event *parent,
@@ -47,6 +48,10 @@ struct perf_event *ds_perf_event_alloc(struct perf_event_attr *attr, int cpu,
 		ref->event = event;
 		ref->ns = get_pid_ns(event->ns);
 		spin_lock_irqsave(&perf_refs_lock, flags);
+		/* Publish non-zero count before exposing the entry so concurrent
+		 * free_event_rcu() can never skip the lock while an entry is live. */
+		atomic_inc(&perf_refs_live);
+		smp_mb__after_atomic();
 		hash_add(perf_refs, &ref->link, (unsigned long)event);
 		spin_unlock_irqrestore(&perf_refs_lock, flags);
 	}
@@ -60,15 +65,18 @@ void ds_perf_free_event_rcu(struct rcu_head *head)
 	struct ds_perf_ref *ref, *owned = NULL;
 	unsigned long flags;
 
-	spin_lock_irqsave(&perf_refs_lock, flags);
-	hash_for_each_possible(perf_refs, ref, link, (unsigned long)event) {
-		if (ref->event == event) {
-			hash_del(&ref->link);
-			owned = ref;
-			break;
+	if (unlikely(atomic_read_acquire(&perf_refs_live) != 0)) {
+		spin_lock_irqsave(&perf_refs_lock, flags);
+		hash_for_each_possible(perf_refs, ref, link, (unsigned long)event) {
+			if (ref->event == event) {
+				hash_del(&ref->link);
+				atomic_dec(&perf_refs_live);
+				owned = ref;
+				break;
+			}
 		}
+		spin_unlock_irqrestore(&perf_refs_lock, flags);
 	}
-	spin_unlock_irqrestore(&perf_refs_lock, flags);
 	ds_perf_free_original(head);
 	if (owned) {
 		put_pid_ns(owned->ns);

@@ -358,8 +358,6 @@ static struct ds_hook hooks[] = {
 	HOOK("cap_convert_nscap", ds_userns_cap_convert_nscap),
 	HOOK("get_vfs_caps_from_disk", ds_userns_get_vfs_caps_from_disk),
 	HOOK("mnt_may_suid", ds_userns_mnt_may_suid),
-	HOOK("__arm64_sys_newfstat", __arm64_sys_ds_newfstat),
-	HOOK("__arm64_sys_newfstatat", __arm64_sys_ds_newfstatat),
 	HOOK("do_faccessat", ds_userns_do_faccessat),
 	HOOK("chown_common", ds_userns_chown_common),
 	HOOK("privileged_wrt_inode_uidgid", ds_userns_privileged_wrt_inode_uidgid),
