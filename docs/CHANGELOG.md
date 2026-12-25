@@ -2,14 +2,14 @@
 
 **Authors: PECABOO & @ayyy7128**
 
-记录玄戒 O1 Droidspaces 免刷 boot 内核模块工程从 `v1.2.0`（稳定档基线）到 `v1.2.6`（防砖增强档）的完整演进。
-所有版本均在真机（原厂 `boot_b`，`panic_on_oops=1` 不作弊）上验证。
+记录玄戒 O1 Droidspaces 免刷 boot 内核模块工程从 `v1.2.0`（稳定档基线）到 `v1.2.9`（T55 启动优化增强档）的完整演进。
+所有已封版版本均在真机（原厂 `boot_b`，`panic_on_oops=1` 不作弊）上验证；`v1.2.9-antibrick` 的 T55 真机 L0+L1 行为待协调者验证（本轮打包不触碰平板）。
 
 ---
 
-## T55（待审 / unreleased）：启动与热补丁优化——L0→L1 原地晋升、stop_machine 窗口收敛、`fini_seq_pidns` 审计
+## v1.2.9-antibrick（2026-12-25，T55 启动与热补丁优化：L0→L1 原地晋升、stop_machine 窗口收敛、`fini_seq_pidns` 审计）
 
-**范围**：仅增强档（`antibrick/modules/userns` + `src/Droidspaces-LKM/src/port618`），离线门禁全绿；未提交、未发布，待协调者评审后定版本号。真机行为未在本轮验证（本轮不触碰平板）。
+**范围**：仅增强档（`antibrick/modules/userns` + `src/Droidspaces-LKM/src/port618`）；稳定档 4 件套与 v1.2.8 逐字节一致。已打包并提交本地 `main`（未推送，待协调者统一发布 `v1.2.9-antibrick` / `stable-nouserns-v1.2.9`，`versionCode=1290`）；真机 L0+L1 行为未在本轮验证（本轮不触碰平板）。
 
 - **`fini_seq_pidns` 保持 kprobe（审计结论：12 字节 < 20 字节）**
   - 用目标 g284 的代码生成条件（6.18.21 源码、`CONFIG_PID_NS=n`、clang 21 `-O2 -mbranch-protection=pac-ret+bti`、无 `CONFIG_FUNCTION_TRACER`）实测编译 `kernel/bpf/task_iter.o`：`fini_seq_pidns` 的函数体只有 `bti c; ret` **8 字节**（`put_pid_ns()` 在无 PID_NS 时是空内联）；g284 kallsyms 中紧随其后的是经 `task_seq_ops` 取址的 `task_seq_start`，其 4 字节 kCFI typeid 被 kallsyms 折入前一个符号，故 `sprint_symbol()` 报告 **12 字节**，`patch_limit(12)=8`——20 字节字面量桩（需 20）与 16 字节 adrp/add/br 桩（需 16）都放不下，只有 8 字节 `bti c; b` 短桩能放下且会顶掉原生 fini。**结论：不转换，保留 kprobe**；结论以注释形式写入 `hooks.c`。
@@ -25,7 +25,8 @@
   - 新增可选 `mode=standby`：开机 L0 预检通过后**保留**零 hook 载荷驻留（可直接 rmmod），`status.txt` 显示 `[待命]`；默认仍为 `mode=l0`（加载→卸载），`off` 不变。
   - `ds-userns-on`：载荷 `standby` 时 `armed_seq` 先 arm → 写 `1` → 校验内核报 `active` **且** `/proc/modules` 引用计数 ≥ 1（已钉住）→ 继续 `insmod` 其余 4 个模块 → `ok_seq` 确认；`failed`/旧版 `N`/未知 → 先 rmmod（零 hook，内核对已激活模块会以 EBUSY 拒绝）再走传统 `insmod activate=1`；`active` → 拒绝。写成功但状态未变（旧载荷无回调）同样判失败，哨兵保持 armed。
   - `action.sh`：「运行」区分 `L0 待命`（走原地晋升）与 `已激活`；`service.sh` 对残留驻留载荷按状态处理（active 不动、standby 在 l0 模式下卸载、其余卸载后走正常流程）。
-- **离线门禁**：`verify-ko-gki618.sh` 全 PASS（`this_module=0x680`、`got_relocs=0`、`weak_undef=0`、`typeids_in_code=0`、`crc_mismatch=0`、`missing_symvers=0`，CRC 197→199）；`llvm-nm -u` 对比 `d8339aa`：仅新增 `kstrtobool`、`try_module_get`，无移除；用同一脚本重建纯净 `d8339aa` 逐字节复现 v1.2.8 固定摘要 `e891b779…`（证明构建可复现）；`test-preflight.sh` 87/87；`test-antibrick.sh` 358 passed / 9 skipped / 0 failed（新增 13 组 standby/晋升/拒绝/回退用例）；`test-verify-ko-gki618.sh` 15 passed / 1 skipped。
+- **离线门禁**：`verify-ko-gki618.sh` 6/6 PASS（`this_module=0x680`、`got_relocs=0`、`weak_undef=0`、`typeids_in_code=0`、`crc_mismatch=0`、`missing_symvers=0`，CRC 197→199）；`llvm-nm -u` 对比 `d8339aa`：仅新增 `kstrtobool`、`try_module_get`，无移除；用 `src/tools/build-userns-618.sh`（clang-21、`-fsanitize=kcfi`、PAC+BTI）重建 `droidspaces_ns.ko`（11,718,320 B，`a8b677e4e2669f1ef1dc1d4c5522d97a0c1d89c23d7e8f749680c99df3ecbbce`），`src/tools/build-stable-618.sh` 重建 5 个伴随 `.ko` 与 v1.2.8 逐字节一致（证明构建可复现）；`test-preflight.sh` 87/87；`test-antibrick.sh` 全量载荷+ZIP 模式 390 passed / 4 skipped / 0 failed（SKIP 为历史归档包不在场；补齐历史归档后 398 passed / 0 skipped / 0 failed）；`test-verify-ko-gki618.sh` 16 passed / 0 skipped / 0 failed（预置 6 模块真实 `.ko` 冒烟；未预置时 15 passed / 1 skipped / 0 failed）。
+- **产物**：`xring-o1-droidspaces-userns-v35-v1.2.9-antibrick.zip`（7,392,192 B，`2964c4754f9537437eab21e0d8145ed18380c5c4e470b12ea81b8779ec9d6ab1`）、`xring-o1-droidspaces-stable-nouserns-v1.2.9-antibrick.zip`（4,687,870 B，`24333c02f399fdb8535aa55645c9b61462bd3cceb9540a0ae1b2ddb576407cb4`），附 `.zip.sha256` sidecar 与 `SHA256SUMS`（2/2 OK）。
 
 ---
 

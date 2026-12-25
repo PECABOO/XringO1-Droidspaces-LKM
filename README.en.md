@@ -1,6 +1,6 @@
 **[简体中文](README.md)** · **English**
 
-# XRING O1 Droidspaces No-Flash-Boot Kernel Modules (`v1.2.8-antibrick` / `stable-nouserns-v1.2.8`)
+# XRING O1 Droidspaces No-Flash-Boot Kernel Modules (`v1.2.9-antibrick` / `stable-nouserns-v1.2.9`)
 
 **Authors: PECABOO & @ayyy7128** · Target device: Xiaomi Pad 7 Ultra (`jinghu` / XRING O1) · Android 17 / GKI `6.18.21`
 
@@ -9,7 +9,7 @@
 >
 > - **Never cross-flash kernels**: KernelSU `android17-6.18` `kg5` (XRING `6.18.21`) and `kg6` (`6.18.65`) are incompatible kernel branches. **Modules built for one strictly must not be flashed or loaded on the other.** These modules support only the two `6.18.21` kernels listed below; `uname -r` must match exactly — the wrong branch may reject the module or brick the device.
 > - **Premise & boundaries**: Intended for devices already set up with KernelSU (including **locked-bootloader temporary-root** setups), with **no `boot` / `init_boot` flashing and no partition modification or flashing**. Every module script contains zero `reboot` / `svc power reboot` / `setprop ctl.restart`.
-> - **Dual-level protection is not zero risk**: `v1.2.8-antibrick` provides **dual-level protection** — 8 `ds-preflight` gates plus the `ds-guard` boot fuse sentinel — but these are best-effort engineering mitigations only and **never guarantee zero risk or immunity from bricking**. Runtime LKM loading, inline hooks / kprobes / kCFI stubs, and kernel capability changes can still cause permanent bricking, bootloops, Kernel Panic / Oops / cold resets, data loss, voided warranty, broken OTA updates, unusable banking/payment/DRM/anti-cheat apps, and weakened security sandboxes. **Never use this on a primary device or any device with unbacked-up data**; back up offline and make sure you can recover before proceeding.
+> - **Dual-level protection is not zero risk**: `v1.2.9-antibrick` provides **dual-level protection** — 8 `ds-preflight` gates plus the `ds-guard` boot fuse sentinel — but these are best-effort engineering mitigations only and **never guarantee zero risk or immunity from bricking**. Runtime LKM loading, inline hooks / kprobes / kCFI stubs, and kernel capability changes can still cause permanent bricking, bootloops, Kernel Panic / Oops / cold resets, data loss, voided warranty, broken OTA updates, unusable banking/payment/DRM/anti-cheat apps, and weakened security sandboxes. **Never use this on a primary device or any device with unbacked-up data**; back up offline and make sure you can recover before proceeding.
 > - **Liability**: This is an unofficial community research and experimental project, unaffiliated with Xiaomi / XRING / Google / Linux / KernelSU / Droidspaces / Anland or any vendor or project. Third-party privilege-escalation methods, Anland compatibility builds, and external links are maintained independently and are not endorsed or warranted here. All source code, scripts, patches, and release artifacts are provided **AS IS**, without warranty of any kind, express or implied. Accessing, building, flashing, loading, or referencing anything in this repository means you understand and accept all risks and consequences personally; stop and delete everything if you disagree. For lawful personal research and testing on devices you own only.
 
 ## 1. Overview
@@ -23,7 +23,7 @@ The stock `6.18.21` kernel disables `CONFIG_PID_NS` / `CONFIG_IPC_NS` / `CONFIG_
 
 | Order | Enhanced-tier payload (5-piece set) | Purpose | Notes |
 |---|---|---|---|
-| 1 | `droidspaces-ns-o1-fuse-pidref-v35-current.ko` | USER_NS / PID / IPC namespace core + `rstat` NULL guard + `PIDFD_GET_USER_NAMESPACE` | reboot needed to release after `activate=1` |
+| 1 | `droidspaces-ns-o1-fuse-pidref-v35-current.ko` | USER_NS / PID / IPC namespace core + `rstat` NULL guard + `PIDFD_GET_USER_NAMESPACE` | `activate=0` hook-free preflight/standby; `activate=1` active and pinned until reboot |
 | 2 | `ds_xt_addrtype-kallrecon-g284-diag.ko` | Docker legacy `addrtype` | |
 | 3 | `ds_ip6table_nat.ko` | IPv6 NAT (`--net=nat`) | |
 | 4 | `ds_devtmpfs.ko` | devtmpfs / hardware passthrough | `rmmod` ineffective after load |
@@ -33,13 +33,13 @@ The stable tier uses a 4-piece set: `droid_lkm.ko` + `ds_devtmpfs.ko` + `ds_ip6t
 
 ## 2. Tier Comparison
 
-| Item | Stable `xring_o1_droidspaces` (`stable-nouserns-v1.2.8`) | Enhanced `xring_o1_droidspaces_userns` (`v1.2.8-antibrick`) |
+| Item | Stable `xring_o1_droidspaces` (`stable-nouserns-v1.2.9`) | Enhanced `xring_o1_droidspaces_userns` (`v1.2.9-antibrick`) |
 |---|---|---|
 | Positioning | No USER_NS, 15 kernel hooks, auto-load at boot — stability first | Full USER_NS / PID / IPC, `droidspaces check` 35/35 |
 | Payloads | 4-piece set (`droid_lkm` + 3 helpers) | 5-piece set (`droidspaces_ns` + 4 helpers) |
 | `rstat` guard | No USER_NS boundary, no LKM hook | LKM-layer interception and counting, no cold reset (`patches/0005`) |
 | systemd 259 `233/RUNTIME_DIRECTORY` | Bundled `bin/ds-fix-container-systemd` one-shot fix / reversible | Kernel-level `PIDFD_GET_USER_NAMESPACE` fix (`patches/0006`); helper retained for fallback and `--revert` |
-| Activation | `service.sh` auto-loads after `boot_completed` (no `action.sh`) | Default `mode=l0` preflight only; explicit activation via "Run" / `action.sh` |
+| Activation | `service.sh` auto-loads after `boot_completed` (no `action.sh`) | Default `mode=l0` preflight only; optional `mode=standby` keeps the hook-free payload for in-place promotion; explicit activation via "Run" / `action.sh` |
 | Mutual exclusion | `ds-preflight` Gate 7 bidirectional; the two tiers cannot coexist | Same |
 
 **Recommendation**: No `bwrap` / USER_NS needed and prefer the minimal 15-hook surface with boot-time auto-load → stable tier; real USER_NS, `bwrap`, and stock Ubuntu 26.04 out of the box → enhanced tier.
@@ -57,6 +57,8 @@ The stable tier uses a 4-piece set: `droid_lkm.ko` + `ds_devtmpfs.ko` + `ds_ip6t
 
 Key kernel fixes (`patches/0001`–`0006`, applying cleanly with `-p1 -F0`): `0001` dual-backend mutual exclusion; `0002` userns exit guard and IPC assertion; `0003` manual load script fix; **`0004` kCFI typeid-aware 16-byte `adrp` stub**; **`0005` `css_rstat_flush` / `css_rstat_updated` NULL guard**; **`0006` `ds_pidfd_ioctl()` passes `PIDFD_GET_USER_NAMESPACE`**.
 
+**v1.2.9 (T55) boot-path hardening**: `activate` is now a `0600` root-only custom `module_param_cb` (`standby | active | failed`); with `mode=standby` the boot-time L0 preflight keeps the hook-free payload resident so tapping "Run" writes `1` and promotes it to L1 in place (no second 15 s `KallRecon` scan; kernel refusal / legacy / `failed` falls back to traditional `insmod activate=1`); the 120-word trampoline pre-write moves before `stop_machine`; the 8-byte `fini_seq_pidns` codegen audit keeps its kprobe.
+
 **GKI 6.18 offline anti-brick gate** (`scripts/`):
 
 - `scripts/verify-ko-gki618.sh <module.ko>... [--symvers FILE]` runs:
@@ -72,9 +74,9 @@ Key kernel fixes (`patches/0001`–`0006`, applying cleanly with `-p1 -F0`): `00
 
 1. Ensure KernelSU is ready and `uname -r` exactly matches a Section 1 kernel string.
 2. If the other tier is installed, **disable/uninstall it first** (single-backend rule; stable over-the-top upgrades can install directly and are checked by Gate 7 at boot).
-3. KernelSU manager → "Modules" → "Install from storage": enhanced `xring-o1-droidspaces-userns-v35-v1.2.8-antibrick.zip`, stable `xring-o1-droidspaces-stable-nouserns-v1.2.8-antibrick.zip`. The installer only verifies and **never loads a module**.
+3. KernelSU manager → "Modules" → "Install from storage": enhanced `xring-o1-droidspaces-userns-v35-v1.2.9-antibrick.zip`, stable `xring-o1-droidspaces-stable-nouserns-v1.2.9-antibrick.zip`. The installer only verifies and **never loads a module**.
 4. **Reboot once** as required by KernelSU (initiated by KernelSU, not by any module script).
-5. **Activate enhanced tier**: tap "Run" in the manager (or `sh $M/action.sh` / `sh $M/bin/ds-userns-on`, `M=/data/adb/modules/xring_o1_droidspaces_userns`). The stable tier auto-loads at boot with no manual activation.
+5. **Activate enhanced tier**: tap "Run" in the manager (or `sh $M/action.sh` / `sh $M/bin/ds-userns-on`, `M=/data/adb/modules/xring_o1_droidspaces_userns`). The stable tier auto-loads at boot with no manual activation. Optional: run `printf 'standby\n' > $M/mode` after installing so the boot-time L0 preflight keeps the hook-free payload resident and "Run" promotes it in place to L1 (default remains `mode=l0`).
 
 ```sh
 su
@@ -97,16 +99,16 @@ dmesg | grep 'rstat guard' # verify rstat interception counter
 
 ## 5. Artifacts, Build & Tests
 
-Prebuilt `.zip` / `.ko` files **never enter git**; they are published on GitHub Releases (staged locally pending device L0+L1 verification: `v1.2.8-antibrick`):
+Prebuilt `.zip` / `.ko` files **never enter git**; they are published on GitHub Releases (staged locally pending device L0+L1 verification: `v1.2.9-antibrick`):
 
 | Asset | SHA-256 |
 |---|---|
-| `xring-o1-droidspaces-userns-v35-v1.2.8-antibrick.zip` | `f400c7cb3ff91c9ca822a15b90f7ab5df320909537fb6288e9c50aef3f32de3b` |
-| `xring-o1-droidspaces-stable-nouserns-v1.2.8-antibrick.zip` | `d43d65671a499dfa1f656b344bbee85cd47ea884c0b6dede5b5d1b423e0e0b45` |
-| Enhanced core payload `droidspaces-ns-o1-fuse-pidref-v35-current.ko` | `e891b7797e56ee56852588ca1895b680a4319b00f3c5f58affb1941cb105a73c` |
+| `xring-o1-droidspaces-userns-v35-v1.2.9-antibrick.zip` | `2964c4754f9537437eab21e0d8145ed18380c5c4e470b12ea81b8779ec9d6ab1` |
+| `xring-o1-droidspaces-stable-nouserns-v1.2.9-antibrick.zip` | `24333c02f399fdb8535aa55645c9b61462bd3cceb9540a0ae1b2ddb576407cb4` |
+| Enhanced core payload `droidspaces-ns-o1-fuse-pidref-v35-current.ko` | `a8b677e4e2669f1ef1dc1d4c5522d97a0c1d89c23d7e8f749680c99df3ecbbce` |
 
 - **Source & build**: full `GPL-2.0` source tree under `src/` (`Droidspaces-LKM/`, `droid_lkm/`, `jinghu-*`, `build-inputs/`, `tools/`). Build commands and ABI / kCFI / BTF / path-leak verification are in [`docs/BUILD-FROM-SOURCE.md`](docs/BUILD-FROM-SOURCE.md).
-- **Test gates**: `test-preflight.sh` **87/87**; `test-antibrick.sh` full-artifact mode **277 passed / 4 skipped / 0 failed** (SKIP = legacy release archives absent); `scripts/tests/test-verify-ko-gki618.sh` **15 passed / 1 skipped / 0 failed**, plus all 6 modules passing `verify-ko-gki618.sh` **6/6**.
+- **Test gates**: `test-preflight.sh` **87/87**; `test-antibrick.sh` full payload+ZIP mode **390 passed / 4 skipped / 0 failed** (SKIP = legacy release archives absent; **398 passed / 0 skipped / 0 failed** once legacy archives are staged); `scripts/tests/test-verify-ko-gki618.sh` **16 passed / 0 skipped / 0 failed** with the 6 real `.ko` smoke copies staged (15 passed / 1 skipped / 0 failed without them), plus all 6 modules passing `verify-ko-gki618.sh` **6/6**.
 
 ## 6. Acknowledgements
 

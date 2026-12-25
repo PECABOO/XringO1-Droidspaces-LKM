@@ -1,6 +1,6 @@
 **[English](README.en.md)** · **简体中文**
 
-# 玄戒 O1 Droidspaces 免刷 boot 内核模块（`v1.2.8-antibrick` / `stable-nouserns-v1.2.8`）
+# 玄戒 O1 Droidspaces 免刷 boot 内核模块（`v1.2.9-antibrick` / `stable-nouserns-v1.2.9`）
 
 **作者：PECABOO & @ayyy7128** · 适用设备：小米平板 7 Ultra（`jinghu` / 玄戒 O1）· Android 17 / GKI `6.18.21`
 
@@ -9,7 +9,7 @@
 >
 > - **内核严禁混刷**：KernelSU `android17-6.18` 的 **`kg5`（玄戒 `6.18.21`）** 与 **`kg6`（`6.18.65`）** 属于互不兼容的内核分支，**严格不可混刷/交叉加载**；本仓库模块只适用于下节列出的两条 `6.18.21` 内核版本，`uname -r` 必须逐字匹配，刷错轻则拒载、重则变砖。
 > - **前提与边界**：本项目面向已具备 KernelSU 环境的设备（含**锁 BL 临时 root** 方案），**免刷 `boot` / `init_boot`，不修改、不刷写任何分区**；全部模块脚本零 `reboot` / `svc power reboot` / `setprop ctl.restart`。
-> - **双级保护不等于零风险**：`v1.2.8-antibrick` 提供**双级保护**——`ds-preflight` 8 道预检闸门 + `ds-guard` 开机熔断哨兵——但均为尽力而为的工程缓解，**绝不承诺零风险或保证不变砖**。本项目涉及运行时 LKM 加载、inline hook / kprobe / kCFI 打桩与内核能力修改，仍可能导致永久变砖、无限重启、Kernel Panic / Oops / 冷复位、数据丢失、保修与 OTA 失效、支付/银行/DRM/反作弊类应用不可用及安全沙箱弱化。**严禁在主力机或存有未备份数据的设备上使用**；请先离线备份并确认具备救砖能力。
+> - **双级保护不等于零风险**：`v1.2.9-antibrick` 提供**双级保护**——`ds-preflight` 8 道预检闸门 + `ds-guard` 开机熔断哨兵——但均为尽力而为的工程缓解，**绝不承诺零风险或保证不变砖**。本项目涉及运行时 LKM 加载、inline hook / kprobe / kCFI 打桩与内核能力修改，仍可能导致永久变砖、无限重启、Kernel Panic / Oops / 冷复位、数据丢失、保修与 OTA 失效、支付/银行/DRM/反作弊类应用不可用及安全沙箱弱化。**严禁在主力机或存有未备份数据的设备上使用**；请先离线备份并确认具备救砖能力。
 > - **免责**：本项目为非官方社区研究与实验项目，与 Xiaomi / XRING / Google / Linux / KernelSU / Droidspaces / Anland 等厂商及项目无隶属、授权或背书关系；第三方提权方案、Anland 兼容包及外链均由第三方独立维护，本项目不作担保。全部源码、脚本、补丁与 Release 产物按 **AS IS** 提供，不附带任何明示或默示担保；使用、编译、刷入或参考本仓库任一内容即视为已知悉并自行承担全部风险与后果，不同意请立即停止并删除全部相关文件。仅限合法个人研究及自有设备测试，严禁违法或未授权用途。
 
 ## 1. 项目概览
@@ -23,7 +23,7 @@
 
 | 顺序 | 增强档载荷（5 件套） | 作用 | 备注 |
 |---|---|---|---|
-| 1 | `droidspaces-ns-o1-fuse-pidref-v35-current.ko` | USER_NS / PID / IPC 命名空间核心 + `rstat` 空指针防护 + `PIDFD_GET_USER_NAMESPACE` | `activate=1` 后需重启释放 |
+| 1 | `droidspaces-ns-o1-fuse-pidref-v35-current.ko` | USER_NS / PID / IPC 命名空间核心 + `rstat` 空指针防护 + `PIDFD_GET_USER_NAMESPACE` | `activate=0` 零 hook 预检/待命；`activate=1` 激活并钉住至重启 |
 | 2 | `ds_xt_addrtype-kallrecon-g284-diag.ko` | Docker legacy `addrtype` | |
 | 3 | `ds_ip6table_nat.ko` | IPv6 NAT（`--net=nat`） | |
 | 4 | `ds_devtmpfs.ko` | devtmpfs / 硬件直通 | 载入后 `rmmod` 无效 |
@@ -33,13 +33,13 @@
 
 ## 2. 双档对比
 
-| 项目 | 稳定档 `xring_o1_droidspaces`（`stable-nouserns-v1.2.8`） | 增强档 `xring_o1_droidspaces_userns`（`v1.2.8-antibrick`） |
+| 项目 | 稳定档 `xring_o1_droidspaces`（`stable-nouserns-v1.2.9`） | 增强档 `xring_o1_droidspaces_userns`（`v1.2.9-antibrick`） |
 |---|---|---|
 | 定位 | 零 USER_NS、15 个内核 hook、开机自动加载，求稳 | USER_NS / PID / IPC 齐全，`droidspaces check` 35/35 |
 | 载荷 | 4 件套（`droid_lkm` + 3 辅助模块） | 5 件套（`droidspaces_ns` + 4 辅助模块） |
 | `rstat` 防护 | 无 USER_NS 边界，无 LKM hook | LKM 层拦截并计数，避免冷复位（`patches/0005`） |
 | systemd 259 `233/RUNTIME_DIRECTORY` | 自带 `bin/ds-fix-container-systemd` 一键修复/可逆 | 内核层放行 `PIDFD_GET_USER_NAMESPACE` 原生根治（`patches/0006`），工具保留作回退 |
-| 激活方式 | `service.sh` 开机 `boot_completed` 后自动加载（无 `action.sh`） | 默认 `mode=l0` 仅预检；点「运行」/`action.sh` 显式激活 |
+| 激活方式 | `service.sh` 开机 `boot_completed` 后自动加载（无 `action.sh`） | 默认 `mode=l0` 仅预检；可选 `mode=standby` 保留零 hook 载荷供原地晋升；点「运行」/`action.sh` 显式激活 |
 | 互斥 | `ds-preflight` Gate 7 双向互斥，两档不可同时启用 | 同左 |
 
 **选型**：不需要 `bwrap` / USER_NS、偏好最小 hook 面且开机即用 → 稳定档；需要真 USER_NS、`bwrap`、官方 Ubuntu 26.04 开箱即用 → 增强档。
@@ -57,6 +57,8 @@
 
 关键内核修复（`patches/0001`–`0006`，可 `-p1 -F0` 零 fuzz 应用）：`0001` 双后端互斥保护；`0002` userns 退出与 IPC 断言；`0003` 手动加载脚本修正；**`0004` kCFI typeid 感知 16 字节 `adrp` 桩**；**`0005` `css_rstat_flush` / `css_rstat_updated` NULL 防护**；**`0006` `ds_pidfd_ioctl()` 放行 `PIDFD_GET_USER_NAMESPACE`**。
 
+**v1.2.9（T55）启动路径强化**：`activate` 改为 `0600` root-only 自定义 `module_param_cb`（`standby | active | failed`）；`mode=standby` 时开机 L0 预检后保留零 hook 载荷驻留，点「运行」写 `1` 即原地晋升 L1（免二次 15 s `KallRecon` 扫描；内核拒绝/旧版/`failed` 自动回退传统 `insmod activate=1`）；trampoline 120 字预写入移至 `stop_machine` 之前；`fini_seq_pidns` 经 8 字节生成审计保留 kprobe。
+
 **GKI 6.18 离线防砖门禁**（`scripts/`）：
 
 - `scripts/verify-ko-gki618.sh <module.ko>... [--symvers FILE]` 统一执行：
@@ -72,9 +74,9 @@
 
 1. 确认 KernelSU 已就位，`uname -r` 与第 1 节内核串逐字匹配；
 2. 若已装另一档模块，**先禁用/卸载**（单后端互斥；稳定档覆盖升级可直接安装，开机时 Gate 7 把关）；
-3. KernelSU 管理器 →「模块」→「从本地安装」选择 Release ZIP：增强档 `xring-o1-droidspaces-userns-v35-v1.2.8-antibrick.zip`，稳定档 `xring-o1-droidspaces-stable-nouserns-v1.2.8-antibrick.zip`。安装期只校验、**不加载任何模块**；
+3. KernelSU 管理器 →「模块」→「从本地安装」选择 Release ZIP：增强档 `xring-o1-droidspaces-userns-v35-v1.2.9-antibrick.zip`，稳定档 `xring-o1-droidspaces-stable-nouserns-v1.2.9-antibrick.zip`。安装期只校验、**不加载任何模块**；
 4. 按 KernelSU 要求**重启一次**（由 KernelSU 发起，非模块脚本）；
-5. **增强档激活**：管理器点「运行」（或 `sh $M/action.sh` / `sh $M/bin/ds-userns-on`，`M=/data/adb/modules/xring_o1_droidspaces_userns`）；稳定档开机自动加载，无需手动激活。
+5. **增强档激活**：管理器点「运行」（或 `sh $M/action.sh` / `sh $M/bin/ds-userns-on`，`M=/data/adb/modules/xring_o1_droidspaces_userns`）；稳定档开机自动加载，无需手动激活。可选：安装后执行 `printf 'standby\n' > $M/mode`，开机 L0 预检后保留零 hook 载荷驻留，点「运行」时原地晋升 L1（默认仍为 `mode=l0`）。
 
 ```sh
 su
@@ -97,16 +99,16 @@ dmesg | grep 'rstat guard' # 验证 rstat 拦截计数
 
 ## 5. 产物、构建与测试
 
-预编译 `.zip` / `.ko` **不进入 git**，统一发布于 GitHub Releases（当前本地暂存待真机 L0+L1 验证：`v1.2.8-antibrick`）：
+预编译 `.zip` / `.ko` **不进入 git**，统一发布于 GitHub Releases（当前本地暂存待真机 L0+L1 验证：`v1.2.9-antibrick`）：
 
 | 资产 | SHA-256 |
 |---|---|
-| `xring-o1-droidspaces-userns-v35-v1.2.8-antibrick.zip` | `f400c7cb3ff91c9ca822a15b90f7ab5df320909537fb6288e9c50aef3f32de3b` |
-| `xring-o1-droidspaces-stable-nouserns-v1.2.8-antibrick.zip` | `d43d65671a499dfa1f656b344bbee85cd47ea884c0b6dede5b5d1b423e0e0b45` |
-| 增强档核心载荷 `droidspaces-ns-o1-fuse-pidref-v35-current.ko` | `e891b7797e56ee56852588ca1895b680a4319b00f3c5f58affb1941cb105a73c` |
+| `xring-o1-droidspaces-userns-v35-v1.2.9-antibrick.zip` | `2964c4754f9537437eab21e0d8145ed18380c5c4e470b12ea81b8779ec9d6ab1` |
+| `xring-o1-droidspaces-stable-nouserns-v1.2.9-antibrick.zip` | `24333c02f399fdb8535aa55645c9b61462bd3cceb9540a0ae1b2ddb576407cb4` |
+| 增强档核心载荷 `droidspaces-ns-o1-fuse-pidref-v35-current.ko` | `a8b677e4e2669f1ef1dc1d4c5522d97a0c1d89c23d7e8f749680c99df3ecbbce` |
 
 - **源码与构建**：完整 `GPL-2.0` 源码树在 `src/`（`Droidspaces-LKM/`、`droid_lkm/`、`jinghu-*`、`build-inputs/`、`tools/`）；构建命令、ABI / kCFI / BTF / 路径零泄漏检查见 [`docs/BUILD-FROM-SOURCE.md`](docs/BUILD-FROM-SOURCE.md)。
-- **测试门禁**：`test-preflight.sh` **87/87**；`test-antibrick.sh` 全量产物模式 **277 passed / 4 skipped / 0 failed**（SKIP 为历史归档包不在场）；`scripts/tests/test-verify-ko-gki618.sh` **15 passed / 1 skipped / 0 failed**，并对全部 6 个模块通过 `verify-ko-gki618.sh` **6/6**。
+- **测试门禁**：`test-preflight.sh` **87/87**；`test-antibrick.sh` 全量载荷+ZIP 模式 **390 passed / 4 skipped / 0 failed**（SKIP 为历史归档包不在场；补齐历史归档后 **398 passed / 0 skipped / 0 failed**）；`scripts/tests/test-verify-ko-gki618.sh` **16 passed / 0 skipped / 0 failed**（预置 6 模块真实 `.ko` 冒烟；未预置时 15 passed / 1 skipped / 0 failed），并对全部 6 个模块通过 `verify-ko-gki618.sh` **6/6**。
 
 ## 6. 致谢 / Acknowledgements
 
