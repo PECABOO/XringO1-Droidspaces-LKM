@@ -54,6 +54,8 @@ Upstream Baselines
    - `0004`: Typeid-aware 16-byte `adrp` inline hook stub in `src/port618/hooks.c`, protecting adjacent function `-4` kCFI typeid preambles (`patch_limit(size) = size - 4`).
    - `0005`: Adds `src/userns/live-rstat.c` (`ds_css_rstat_flush` / `ds_css_rstat_updated` NULL/torn-list/released-css guards) and fixes `ds_userns_free_cgroup_ns()` teardown order (`ns_tree_remove` before `put_css_set`).
    - `0006`: Enables `PIDFD_GET_USER_NAMESPACE` in `ds_pidfd_ioctl()` (`src/port618/pidfd.c`) with a NULL guard before `to_ns_common()`, resolving systemd 259 `status=233/RUNTIME_DIRECTORY` natively in the kernel layer.
+   - `0007`: Opt-in `MOUNT_ATTR_IDMAP` / `mnt_idmap` `idmapped_binds` support (`patches/0007-userns-idmap-binds.patch`), verified on stock `boot` (`g284`) with Droidspaces `v7.6.0` **36/36 pass**.
+   - `patches/optional/`: opt-in T54 feature patches (`t54-fuse-passthrough-optin.patch`, `t54-overlayfs-userxattr-optin.patch`).
 
 ### 2.2 `src/droid_lkm/` & `src/jinghu-adaptation/` (`droid_lkm.ko`)
 
@@ -66,6 +68,8 @@ Upstream Baselines
 ### 2.3 `src/jinghu-optional-adaptation/` & Companion Modules
 
 - Pure source, Makefiles, staged QEMU VM regression fixtures, and user-space test cases for:
+  - `ds_br_netfilter.ko` (`br-netfilter/`) — T54-2 optional bridge netfilter adaptation for `CONFIG_BRIDGE_NETFILTER=n` / `CONFIG_NETFILTER_FAMILY_BRIDGE=n` (`GPL-2.0-only` kernel-derived sources; `build.sh`/`README.md` `LicenseRef-MITNC-1.0`; links `src/droid_lkm/deps/KallRecon` without vendoring a duplicate copy).
+  - T54 user-space probes (`tests/t54-idmap-probe.c`, `tests/t54-overlayfs-probe.c`, `LicenseRef-MITNC-1.0`).
   - `ds_devtmpfs.ko` (`devtmpfs/`)
   - `ds_ip6table_nat.ko` (`ipv6-nat/`)
   - `ds_macvlan.ko` (`macvlan/`)

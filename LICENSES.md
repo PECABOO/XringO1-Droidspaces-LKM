@@ -11,7 +11,7 @@ This repository is distributed under the **GNU General Public License v2.0 (`GPL
 | Directory / Component | License | Upstream / Author | Notes |
 |---|---|---|---|
 | Root (`LICENSE`, `README.md`, `README.en.md`, `LICENSES.md`, `THIRD-PARTY-LICENSES.md`, `docs/`) | `GPL-2.0` | PECABOO & `@ayyy7128` | Project documentation, release notes, build guide |
-| `patches/` (`0001`–`0006`) | `GPL-2.0` | PECABOO | Anti-brick, kCFI 16B `adrp` stub, `rstat` NULL guard, and `PIDFD_GET_USER_NAMESPACE` patches |
+| `patches/` (`0001`–`0007`) & `patches/optional/` | `GPL-2.0` | PECABOO | Anti-brick, kCFI 16B `adrp` stub, `rstat` NULL guard, `PIDFD_GET_USER_NAMESPACE`, T54-4 `idmapped_binds` (`0007`), and optional T54 patches (`t54-fuse-passthrough-optin.patch`, `t54-overlayfs-userxattr-optin.patch`) |
 | `antibrick/` | `GPL-2.0` | PECABOO | `ds-preflight` (C), KernelSU module scripts, `ds-guard`, `ds-fix-container-systemd`, read-only WebUI, packer & test suite |
 | `scripts/verify-ko-gki618.sh`, `scripts/gki-extmodversions-gate.py`, `scripts/tests/` | `GPL-2.0` | PECABOO | Unified offline GKI 6.18 anti-brick wrapper, `EXTENDED_MODVERSIONS` gate, unit/smoke tests |
 | `scripts/audit-ko-relocs.sh`, `scripts/strip-ko.sh`, `scripts/tests/test-audit-ko-relocs.sh`, `scripts/tests/test-strip-ko.sh` | `GPL-2.0-only` | `Dere3046/_patchHarmony` + PECABOO | Direct-branch-to-OBJECT relocation auditor and DWARF-only `--strip-debug` `.ko` slimmer (preserving `.symtab`, `.BTF`, `.modinfo`, build-id, relocs) |
@@ -27,7 +27,9 @@ This repository is distributed under the **GNU General Public License v2.0 (`GPL
 | `src/droid_lkm/.sdk/` | `GPL-2.0` | `Dere3046/KMSDK` | KMSDK build integration & `builtin/*` helpers (`SPDX: GPL-2.0-only`; prebuilt ELF binary excluded, C source kept) |
 | `src/droid_lkm/webui/` | `MIT` | `Dere3046/_patchHarmony` | Standalone React / Vite / MDUI userspace frontend source (GPL-2.0 repo compatible) |
 | `src/jinghu-adaptation/` | `GPL-2.0` | `@ayyy7128` + PECABOO | GKI 6.18.21 `build-flags.h` (`DS_KCFI_OPT_OUT`, `CONFIG_SHADOW_CALL_STACK`), entry probe & namespace tests |
-| `src/jinghu-optional-adaptation/` | `GPL-2.0` | `@ayyy7128` + Linux `6.18.21` | Companion external modules (`devtmpfs`, `ipv6-nat`, `macvlan`, `xt_addrtype`), staged USER_NS QEMU VM fixtures & tests |
+| `src/jinghu-optional-adaptation/` | `GPL-2.0` | `@ayyy7128` + Linux `6.18.21` | Companion external modules (`devtmpfs`, `ipv6-nat`, `macvlan`, `xt_addrtype`, `br-netfilter`), staged USER_NS QEMU VM fixtures & tests |
+| `src/jinghu-optional-adaptation/br-netfilter/` | `GPL-2.0-only` / `LicenseRef-MITNC-1.0` | Linux `6.18.21` + PECABOO | Optional T54-2 `ds_br_netfilter.ko` source (kernel-derived `Makefile`, `*.c`, `*.h` under `GPL-2.0-only`/`GPL-2.0-or-later`; `build.sh` and `README.md` under `LicenseRef-MITNC-1.0`) |
+| `src/jinghu-optional-adaptation/tests/t54-*.c` | `LicenseRef-MITNC-1.0` | PECABOO | Static ARM64 user-space probes `t54-idmap-probe.c` (T54-4) and `t54-overlayfs-probe.c` (T54-3) |
 | `src/build-inputs/` | `GPL-2.0` | Android 17 / GKI `6.18.21` | Reference `g1d099` `.config`, `Module.symvers`, `kernel.release`, and `g284` import symbol list |
 | `src/tools/` | `GPL-2.0` | `@ayyy7128` + PECABOO | Generalized out-of-tree build scripts with `-ffile-prefix-map` path sanitization |
 

@@ -1,0 +1,262 @@
+diff -ruN Droidspaces-LKM-base/Makefile Droidspaces-LKM/Makefile
+--- Droidspaces-LKM-base/Makefile	2026-12-29 13:13:16.667859410 +0800
++++ Droidspaces-LKM/Makefile	2026-12-29 13:48:06.413373714 +0800
+@@ -28,7 +28,7 @@
+ droidspaces_ns-y += src/userns/user_namespace.o src/userns/credentials.o src/userns/utsname.o \
+ 	src/userns/live-credentials.o src/userns/live-proc.o src/userns/live-syscalls.o src/userns/live-fs-context.o src/userns/live-super.o \
+ 	src/userns/live-identity.o src/userns/live-groups.o src/userns/live-stat.o src/userns/live-capabilities.o \
+-	src/userns/live-fuse.o src/userns/live-fuse-request.o src/userns/live-fuse-inode.o src/userns/live-fuse-dir.o src/userns/live-fuse-acl.o src/userns/fuse-original.o src/userns/syscall-original.o src/userns/live-netlink.o src/userns/live-sock.o src/userns/sock-original.o src/userns/live-scm.o src/userns/live-unix.o src/userns/live-cgroup.o src/userns/live-rstat.o src/userns/live-time.o src/userns/live-sysfs.o src/userns/live-proc-status.o src/userns/live-nsfs.o src/userns/nsfs-original.o src/userns/live-vfs.o src/userns/live-exec.o src/userns/live-mm.o src/userns/mm-original.o
++	src/userns/live-fuse.o src/userns/live-fuse-request.o src/userns/live-fuse-inode.o src/userns/live-fuse-dir.o src/userns/live-fuse-acl.o src/userns/fuse-original.o src/userns/live-overlayfs.o src/userns/overlayfs-original.o src/userns/syscall-original.o src/userns/live-netlink.o src/userns/live-sock.o src/userns/sock-original.o src/userns/live-scm.o src/userns/live-unix.o src/userns/live-cgroup.o src/userns/live-rstat.o src/userns/live-time.o src/userns/live-sysfs.o src/userns/live-proc-status.o src/userns/live-nsfs.o src/userns/nsfs-original.o src/userns/live-vfs.o src/userns/live-exec.o src/userns/live-mm.o src/userns/mm-original.o
+ ifeq ($(PORT_DIR),src/port618)
+ droidspaces_ns-y += src/userns/live-ucounts-618.o src/userns/live-mount-618.o
+ else
+diff -ruN Droidspaces-LKM-base/src/port618/hooks.c Droidspaces-LKM/src/port618/hooks.c
+--- Droidspaces-LKM-base/src/port618/hooks.c	2026-12-29 13:10:32.690499588 +0800
++++ Droidspaces-LKM/src/port618/hooks.c	2026-12-29 13:48:06.391373574 +0800
+@@ -37,6 +37,7 @@
+ extern u32 ds_userns_ns_ioctl_original[];
+ extern u32 ds_userns_sk_getsockopt_original[];
+ extern u32 ds_userns_fuse_get_tree_original[];
++extern u32 ds_userns_ovl_fill_super_original[];
+ extern u32 ds_userns_fuse_conn_init_original[];
+ extern u32 ds_userns_memfd_create_original[];
+ extern long __arm64_sys_ds_reboot(const struct pt_regs *regs);
+@@ -295,6 +296,7 @@
+ static struct ds_hook hooks[] = {
+ #ifdef DS_USERNS_LIVE
+ 	HOOK_ORIGINAL("fuse_get_tree", ds_userns_fuse_get_tree, ds_userns_fuse_get_tree_original),
++	HOOK_ORIGINAL("ovl_fill_super", ds_userns_ovl_fill_super, ds_userns_ovl_fill_super_original),
+ 	HOOK_ORIGINAL("fuse_conn_init", ds_userns_fuse_conn_init_native,
+ 		ds_userns_fuse_conn_init_original),
+ 	HOOK_ORIGINAL("__fuse_simple_request", ds_userns_fuse_simple_request, ds_userns_fuse_simple_request_original),
+diff -ruN Droidspaces-LKM-base/src/userns/live-fs-context.c Droidspaces-LKM/src/userns/live-fs-context.c
+--- Droidspaces-LKM-base/src/userns/live-fs-context.c	2026-12-08 00:00:00.000000000 +0800
++++ Droidspaces-LKM/src/userns/live-fs-context.c	2026-12-29 13:48:06.293372947 +0800
+@@ -31,8 +31,11 @@
+ 	 */
+ 	if (purpose == FS_CONTEXT_FOR_MOUNT &&
+ 	    current_user_ns() != &init_user_ns &&
+-	    !strcmp(fs_type->name, "overlay"))
+-		return ERR_PTR(-EOPNOTSUPP);
++	    !strcmp(fs_type->name, "overlay")) {
++		ret = ds_userns_overlayfs_check_mount(current_user_ns());
++		if (ret)
++			return ERR_PTR(ret);
++	}
+ 
+ 	fc = kzalloc(sizeof(struct fs_context), GFP_KERNEL_ACCOUNT);
+ 	if (!fc)
+diff -ruN Droidspaces-LKM-base/src/userns/live.h Droidspaces-LKM/src/userns/live.h
+--- Droidspaces-LKM-base/src/userns/live.h	2026-12-08 17:14:51.536019103 +0800
++++ Droidspaces-LKM/src/userns/live.h	2026-12-29 13:48:06.324373145 +0800
+@@ -95,6 +95,9 @@
+ int ds_userns_unix_dgram_recvmsg_entry(struct socket *, struct msghdr *, size_t, int);
+ int ds_userns_unix_seqpacket_recvmsg(struct socket *, struct msghdr *, size_t, int);
+ int ds_userns_fuse_get_tree(struct fs_context *);
++extern bool ds_userns_overlayfs;
++int ds_userns_overlayfs_check_mount(struct user_namespace *);
++int ds_userns_ovl_fill_super(struct super_block *, struct fs_context *);
+ struct fuse_conn;
+ struct fuse_mount;
+ struct fuse_iqueue_ops;
+diff -ruN Droidspaces-LKM-base/src/userns/live-overlayfs.c Droidspaces-LKM/src/userns/live-overlayfs.c
+--- Droidspaces-LKM-base/src/userns/live-overlayfs.c	1970-01-01 08:00:00.000000000 +0800
++++ Droidspaces-LKM/src/userns/live-overlayfs.c	2026-12-29 17:50:51.593533682 +0800
+@@ -0,0 +1,181 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * T54-3: Opt-in userxattr-only native overlayfs support for child user
++ * namespaces on GKI 6.18.21 (CONFIG_USER_NS=n).
++ *
++ * Disabled by default (ds_userns_overlayfs=0). When disabled, child userns
++ * overlay mounts are rejected with -EOPNOTSUPP in both
++ * ds_userns_alloc_fs_context() and ds_userns_ovl_fill_super(), matching the
++ * existing fuse-overlayfs fallback behavior 100%.
++ *
++ * When explicitly enabled (ds_userns_overlayfs=1):
++ *   - Only userxattr mounts are permitted in child user namespaces.
++ *   - Mounting without userxattr is strictly rejected with -EPERM (never
++ *     forges trusted.overlay.* write privileges or relabels to init_user_ns).
++ *   - Requires ns_capable(fc->user_ns, CAP_SYS_ADMIN) and matching
++ *     current_cred()->user_ns == fc->user_ns == sb->s_user_ns.
++ *   - Initial-userns mounts pass straight through untouched.
++ */
++#include <linux/build_bug.h>
++#include <linux/capability.h>
++#include <linux/cred.h>
++#include <linux/fs.h>
++#include <linux/fs_context.h>
++#include <linux/moduleparam.h>
++#include <linux/ratelimit.h>
++#include <linux/user_namespace.h>
++#include "fs/overlayfs/ovl_entry.h"
++#include "fs/overlayfs/params.h"
++#include "live.h"
++
++/* OVL_REDIRECT_NOFOLLOW from fs/overlayfs/params.h (GKI 6.18.21). */
++#define DS_OVL_REDIRECT_NOFOLLOW 2
++
++bool ds_userns_overlayfs;
++module_param(ds_userns_overlayfs, bool, 0444);
++MODULE_PARM_DESC(ds_userns_overlayfs,
++		 "Allow opt-in userxattr-only native overlayfs mounts in child user namespaces");
++
++extern int ds_userns_ovl_fill_super_original(struct super_block *sb,
++					     struct fs_context *fc);
++extern void ovl_free_fs(struct ovl_fs *ofs);
++extern const struct xattr_handler * const *ovl_xattr_handlers(struct ovl_fs *ofs);
++
++/*
++ * Verify critical struct layouts match g284-vmlinux.btf exactly.
++ */
++static void __attribute__((unused)) ds_ovl_btf_layout_check(void)
++{
++	BUILD_BUG_ON(sizeof(struct ovl_config) != 64);
++	BUILD_BUG_ON(offsetof(struct ovl_config, userxattr) != 53);
++	BUILD_BUG_ON(sizeof(struct ovl_fs) != 232);
++	BUILD_BUG_ON(offsetof(struct ovl_fs, config) != 56);
++	BUILD_BUG_ON(offsetof(struct ovl_fs, creator_cred) != 120);
++	BUILD_BUG_ON(offsetof(struct ovl_fs, noxattr) != 129);
++	BUILD_BUG_ON(sizeof(struct ovl_fs_context) != 88);
++	BUILD_BUG_ON(offsetof(struct ovl_fs_context, set) != 56);
++}
++
++int ds_userns_overlayfs_check_mount(struct user_namespace *user_ns)
++{
++	if (!READ_ONCE(ds_userns_overlayfs))
++		return -EOPNOTSUPP;
++	if (!user_ns || user_ns == &init_user_ns)
++		return 0;
++	if (!ns_capable(user_ns, CAP_SYS_ADMIN))
++		return -EPERM;
++	return 0;
++}
++
++int ds_userns_ovl_fill_super(struct super_block *sb, struct fs_context *fc)
++{
++	struct ovl_fs *ofs = sb->s_fs_info;
++	struct ovl_fs_context *ctx = fc ? fc->fs_private : NULL;
++	struct user_namespace *child_ns;
++	int err;
++
++	if (!fc || !fc->user_ns || fc->user_ns == &init_user_ns)
++		return ds_userns_ovl_fill_super_original(sb, fc);
++
++	child_ns = fc->user_ns;
++
++	if (!READ_ONCE(ds_userns_overlayfs)) {
++		err = -EOPNOTSUPP;
++		goto reject;
++	}
++
++	if (child_ns != current_user_ns() ||
++	    current_cred()->user_ns != child_ns ||
++	    sb->s_user_ns != child_ns) {
++		pr_info_ratelimited("droidspaces_ns: child userns overlayfs user_ns mismatch\n");
++		err = -EPERM;
++		goto reject;
++	}
++
++	if (!ns_capable(child_ns, CAP_SYS_ADMIN)) {
++		err = -EPERM;
++		goto reject;
++	}
++
++	if (!ofs)
++		return -EINVAL;
++
++	/*
++	 * Strict userxattr-only enforcement: never permit child userns mounts
++	 * to fall back to trusted.overlay.* or forge init_user_ns privileges.
++	 */
++	if (!ofs->config.userxattr) {
++		pr_info_ratelimited("droidspaces_ns: child userns overlayfs requires userxattr\n");
++		err = -EPERM;
++		goto reject;
++	}
++
++	/*
++	 * Reject explicit options incompatible with userxattr-only child userns
++	 * mounts. Note: when CONFIG_OVERLAY_FS_REDIRECT_ALWAYS_FOLLOW=y,
++	 * ovl_init_fs_context() defaults redirect_mode to OVL_REDIRECT_FOLLOW
++	 * and ovl_fs_params_verify() silently lowers it to OVL_REDIRECT_NOFOLLOW
++	 * for userxattr mounts unless ctx->set.redirect is explicitly set.
++	 */
++	if (ofs->config.metacopy || ofs->config.nfs_export ||
++	    ofs->config.index ||
++	    (ctx && ctx->set.redirect &&
++	     ofs->config.redirect_mode != DS_OVL_REDIRECT_NOFOLLOW)) {
++		pr_info_ratelimited("droidspaces_ns: child userns overlayfs rejected incompatible option\n");
++		err = -EINVAL;
++		goto reject;
++	}
++
++	/*
++	 * Ensure creator_cred (if overridden via override_creds) belongs to
++	 * the same child user namespace as fc->user_ns.
++	 */
++	if (ofs->creator_cred && ofs->creator_cred->user_ns != child_ns) {
++		pr_info_ratelimited("droidspaces_ns: child userns overlayfs creator_cred user_ns mismatch\n");
++		err = -EPERM;
++		goto reject;
++	}
++
++	/*
++	 * On GKI 6.18.21 (CONFIG_USER_NS=n), vmlinux inlines current_user_ns()
++	 * as &init_user_ns, so fs/overlayfs/super.c:1385 trips
++	 * WARN_ON(fc->user_ns != current_user_ns()) and returns -EIO.
++	 * That line is the sole access to fc->user_ns / current_user_ns() in
++	 * ovl_fill_super(); prepare_creds() clones current->cred (verified to
++	 * carry child_ns above), never init_cred. Temporarily present
++	 * &init_user_ns only across the native call, and always restore
++	 * child_ns immediately on return.
++	 */
++	WRITE_ONCE(fc->user_ns, &init_user_ns);
++	err = ds_userns_ovl_fill_super_original(sb, fc);
++	WRITE_ONCE(fc->user_ns, child_ns);
++	if (err) {
++		/*
++		 * Native ovl_fill_super() frees ofs and clears sb->s_fs_info
++		 * on error (fs/overlayfs/super.c:1564-1566). Do not double-free.
++		 */
++		return err;
++	}
++
++	/*
++	 * Post-mount sanity invariants: confirm userxattr remained active,
++	 * sb->s_xattr points to ovl_user_xattr_handlers (never trusted), and
++	 * neither sb->s_user_ns nor ofs->creator_cred escaped child_ns.
++	 */
++	ofs = sb->s_fs_info;
++	if (WARN_ON_ONCE(!ofs || !ofs->config.userxattr ||
++			 sb->s_xattr != ovl_xattr_handlers(ofs) ||
++			 sb->s_user_ns != child_ns ||
++			 !ofs->creator_cred ||
++			 ofs->creator_cred->user_ns != child_ns)) {
++		pr_warn_ratelimited("droidspaces_ns: child userns overlayfs post-mount invariant warning\n");
++	}
++	return 0;
++
++reject:
++	if (ofs) {
++		ovl_free_fs(ofs);
++		sb->s_fs_info = NULL;
++	}
++	return err;
++}
+diff -ruN Droidspaces-LKM-base/src/userns/overlayfs-original.S Droidspaces-LKM/src/userns/overlayfs-original.S
+--- Droidspaces-LKM-base/src/userns/overlayfs-original.S	1970-01-01 08:00:00.000000000 +0800
++++ Droidspaces-LKM/src/userns/overlayfs-original.S	2026-12-29 13:47:41.144212132 +0800
+@@ -0,0 +1,12 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Only a checked, position-independent native prologue is copied here. */
++.text
++.balign 16
++.long __kcfi_typeid_ds_userns_ovl_fill_super
++.global ds_userns_ovl_fill_super_original
++.type ds_userns_ovl_fill_super_original, %function
++ds_userns_ovl_fill_super_original:
++.rept 10
++brk #0
++.endr
++.size ds_userns_ovl_fill_super_original, .-ds_userns_ovl_fill_super_original
