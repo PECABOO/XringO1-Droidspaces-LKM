@@ -80,15 +80,6 @@ __nocfi noinline void free_ipcs(struct ipc_namespace *ns, struct ipc_ids *ids,
 		droid_lkm_ks.free_ipcs(ns, ids, free);
 }
 
-#ifdef CONFIG_IPC_NS
-/* only a kernel with ipc namespaces declares this out of line */
-__nocfi noinline void put_ipc_ns(struct ipc_namespace *ns)
-{
-	if (droid_lkm_ks.put_ipc_ns)
-		droid_lkm_ks.put_ipc_ns(ns);
-}
-#endif
-
 __nocfi noinline pid_t pid_nr_ns(struct pid *pid, struct pid_namespace *ns)
 {
 	if (!droid_lkm_ks.pid_nr_ns)
@@ -235,11 +226,16 @@ typeof(&get_compat_sigevent) droid_lkm_p_get_compat_sigevent;
 __nocfi noinline struct ucounts *droid_lkm_mq_ucounts_get(void)
 {
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 11, 0)
+	struct ucounts *ucounts = droid_lkm_current_cred()->ucounts;
+
+	if (!ucounts) {
+		return NULL;
+	}
 	if (droid_lkm_ks.ucounts_get)
-		return droid_lkm_ks.ucounts_get(current_ucounts());
+		return droid_lkm_ks.ucounts_get(ucounts);
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
 	/* 6.18 keeps it as an inline over rcuref_get, compile the same body in */
-	return get_ucounts(current_ucounts());
+	return get_ucounts(ucounts);
 #else
 	return NULL;
 #endif
@@ -276,6 +272,9 @@ __nocfi noinline void droid_lkm_mq_ucounts_put(struct ucounts *ucounts)
 		droid_lkm_ks.ucounts_put(ucounts);
 #endif
 }
+
+static void (*droid_lkm_p_kill_litter_super)(struct super_block *sb);
+static void (*droid_lkm_p_d_genocide)(struct dentry *parent);
 
 static bool droid_lkm_mqueue_shim_ok;
 
@@ -458,6 +457,15 @@ int droid_lkm_mqueue_shim_init(void)
 	DROID_LKM_MQ_RESOLVE(droid_lkm_p_fs_context_for_mount,
 			     "fs_context_for_mount");
 	DROID_LKM_MQ_RESOLVE(droid_lkm_p_get_tree_keyed, "get_tree_keyed");
+	droid_lkm_p_kill_litter_super =
+		(typeof(droid_lkm_p_kill_litter_super))
+		droid_lkm_sym("kill_litter_super");
+	droid_lkm_p_d_genocide =
+		(typeof(droid_lkm_p_d_genocide))droid_lkm_sym("d_genocide");
+	if (!droid_lkm_p_kill_litter_super && !droid_lkm_p_d_genocide) {
+		droid_lkm_warn("mqueue shim: kill_litter_super/d_genocide not found\n");
+		missing++;
+	}
 	/*
 	 * 6.18 renamed netlink_getsockbyfilp to netlink_getsockbyfd with the
 	 * same signature, so the newer name is asked first and the old one
@@ -497,6 +505,7 @@ int droid_lkm_mqueue_shim_init(void)
 	 * readiness gate instead of degrading one operation at a time
 	 */
 	if (!droid_lkm_ks.fc_mount || !droid_lkm_ks.put_fs_context ||
+	    !droid_lkm_ks.kern_unmount ||
 	    !droid_lkm_ks.dentry_open || !droid_lkm_ks.mntget) {
 		droid_lkm_warn("mqueue shim: mount/open helpers missing (fc_mount=%p put_fs_context=%p dentry_open=%p mntget=%p), POSIX mqueue disabled\n",
 			       droid_lkm_ks.fc_mount, droid_lkm_ks.put_fs_context,
@@ -507,7 +516,6 @@ int droid_lkm_mqueue_shim_init(void)
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
 	/* get_ucounts is an inline here, the symbol test would drop the charge */
 	if (!droid_lkm_ks.ucounts_put ||
-!droid_lkm_ks.ucounts_put ||
 	    !droid_lkm_ks.ucounts_inc_rlimit || !droid_lkm_ks.ucounts_dec_rlimit)
 		droid_lkm_warn("mqueue: RLIMIT_MSGQUEUE accounting unavailable, queues not charged\n");
 #endif
@@ -544,7 +552,7 @@ void droid_lkm_mq_put_mnt(struct ipc_namespace *ns)
 
 static int droid_lkm_mq_d_delete(const struct dentry *dentry)
 {
-	return 1;	
+	return 1;
 }
 
 static const struct dentry_operations droid_lkm_mq_dops = {
@@ -575,7 +583,18 @@ struct dentry *droid_lkm_mq_simple_lookup(struct inode *dir,
 	return NULL;
 }
 
-void droid_lkm_mq_kill_sb(struct super_block *sb)
+static __nocfi noinline void droid_lkm_mq_kill_sb_call(struct super_block *sb)
 {
+	if (droid_lkm_p_kill_litter_super) {
+		droid_lkm_p_kill_litter_super(sb);
+		return;
+	}
+	if (droid_lkm_p_d_genocide && sb->s_root)
+		droid_lkm_p_d_genocide(sb->s_root);
 	kill_anon_super(sb);
+}
+
+DROID_LKM_ENTRY void droid_lkm_mq_kill_sb(struct super_block *sb)
+{
+	droid_lkm_mq_kill_sb_call(sb);
 }

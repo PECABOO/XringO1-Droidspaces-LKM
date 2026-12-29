@@ -74,13 +74,15 @@ Upstream Baselines
 
 ### 2.4 `scripts/` — Offline GKI 6.18 Anti-Brick Gates
 
-- **`scripts/gki-sdk/`**: minimal vendored subset of [`UniOHOS/gki-sdk`](https://github.com/UniOHOS/gki-sdk) (`MIT`, commit `084f767eecdd876c3140e7596518bd19b4844c1e`):
+- **`scripts/gki-sdk/`**: minimal vendored subset of [`PaeoniaOS/gki-sdk`](https://github.com/PaeoniaOS/gki-sdk) (formerly `UniOHOS/gki-sdk`, `MIT`, commit `084f767eecdd876c3140e7596518bd19b4844c1e`):
   - `_elfmod.py` — pure-Python ELF64 parser supporting classic `__versions` and Linux 6.18 `EXTENDED_MODVERSIONS` (`__version_ext_crcs` / `__version_ext_names`);
   - `kcfi-ko-gate.py` — `.gnu.linkonce.this_module == 0x680`, zero ARM64 GOT relocations (`311/312` etc.), zero weak undefined symbols, optional `__kcfi_typeid_*` cross-check;
   - `abi-gate.py` — offline symbol CRC / unresolved-import ABI gate;
   - upstream `LICENSE` and copyright headers preserved (see `scripts/gki-sdk/UPSTREAM.md`).
 - **`scripts/gki-extmodversions-gate.py`**: GPL-2.0-only `EXTENDED_MODVERSIONS` structure + optional `Module.symvers` CRC gate built on the vendored `_elfmod.py`.
 - **`scripts/verify-ko-gki618.sh`**: unified wrapper running `antibrick/tools/audit-kcfi.py`, `gki-kcfi-ko-gate.py`, and `gki-extmodversions-gate.py` (plus optional `--abi-gate` / `--vmlinux` / `--json-dir`).
+- **`scripts/audit-ko-relocs.sh` & `scripts/strip-ko.sh`** (`GPL-2.0-only`, adapted from [`Dere3046/_patchHarmony`](https://github.com/Dere3046/_patchHarmony)): direct-branch-to-OBJECT relocation auditor and DWARF-only `--strip-debug` `.ko` slimmer preserving `.symtab`, `.BTF`, `.modinfo`, build-id, and relocations.
+- **`scripts/btf-ota-audit.py`, `scripts/multi-btf-manifest.py`, `scripts/multi-btf-dispatcher.sh`, `scripts/tests/test-t53-btf-engine.sh`** (`LicenseRef-MITNC-1.0`): T53 BTF-driven cross-OTA layout/signature drift auditor, deterministic multi-BTF manifest/packer, fail-closed POSIX/mksh dispatcher, and automated test suite.
 - **`scripts/tests/test-verify-ko-gki618.sh`**: self-contained synthetic arm64 ELF fixture unit tests plus optional real-module smoke run.
 - **`Hi-Jiajun/xiaomi-dijun-devicetree`** (`GPL-2.0`): cited as XRING O1 hardware / device-tree reference.
 - **`README.md` / `README.en.md`**: bilingual documentation split into separate concise Simplified Chinese default and English editions; single top-level safety warning; complete credits in `README.md`, `README.en.md`, `LICENSES.md`, and `THIRD-PARTY-LICENSES.md`.

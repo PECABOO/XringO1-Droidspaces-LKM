@@ -25,11 +25,11 @@ check_hash() {
     actual=$(ds_sha256 "$MODPATH/$1")
     [ "$actual" = "$2" ] || abort "! $1 校验失败。"
 }
-check_hash kernel/droidspaces-ns-o1-fuse-pidref-v35-current.ko a8b677e4e2669f1ef1dc1d4c5522d97a0c1d89c23d7e8f749680c99df3ecbbce
-check_hash kernel/ds_xt_addrtype-kallrecon-g284-diag.ko bd923c8922b860de01bb4b189c7882265318c3d386331d0a96c8240edf2ea4e0
-check_hash kernel/ds_ip6table_nat.ko d6fb3d512cfe111f5af916551a87f7ccb3f538e7ce6791bc7edc2f392a5b47bf
-check_hash kernel/ds_devtmpfs.ko d0dec51ba05aabe96ee1dc59ce9065426a528ac18e0ea83b806721d44967df0c
-check_hash kernel/ds_macvlan.ko 7a88b8a47190b6a5dcb3931f55eba34dd1d251e73c63b42a7a42d266bd7c3f8c
+check_hash kernel/droidspaces-ns-o1-fuse-pidref-v35-current.ko b886be52db1ab7429bf9e67ae543e4a9e6c3542e3e41dae684b27c88a8e76003
+check_hash kernel/ds_xt_addrtype-kallrecon-g284-diag.ko 7d1be40a10ee3b8b4596d573cb8dd298c1bdcb9eee16d5e5f83e55dfa72872e7
+check_hash kernel/ds_ip6table_nat.ko 92ce24b7340bbd89f4a9e64883580c7ad5fc89076b97b9c04aa417dc53ce0d70
+check_hash kernel/ds_devtmpfs.ko f589f68ce12673d61af0b8d21d1a8e364a0d26bc3d267fa139c8468f980011d0
+check_hash kernel/ds_macvlan.ko 06054712e646c2048c13b7584c91435aee78b4c139b342a52be60a0c2bbd40d0
 
 # KernelSU's busybox unzip does not restore the exec bit stored in the archive,
 # so the payload arrives as 0644.  Make it executable before probing it;
@@ -65,7 +65,7 @@ ui_print '- 载荷：5 个 .ko（USER_NS v35 + ds_xt_addrtype + ds_ip6table_nat 
 ui_print '- 正在执行安装前预检（不会加载任何内核模块）……'
 if "$MODPATH/bin/ds-preflight" --root "${DS_ROOT:-}" --config "$MODPATH/etc/preflight.conf" --no-backend-check \
     --payload "$MODPATH/kernel/droidspaces-ns-o1-fuse-pidref-v35-current.ko" \
-    --payload-sha256 a8b677e4e2669f1ef1dc1d4c5522d97a0c1d89c23d7e8f749680c99df3ecbbce \
+    --payload-sha256 b886be52db1ab7429bf9e67ae543e4a9e6c3542e3e41dae684b27c88a8e76003 \
     >"$MODPATH/preflight.log" 2>&1; then
     ui_print '- 预检通过：安装期闸门全部放行。'
 else

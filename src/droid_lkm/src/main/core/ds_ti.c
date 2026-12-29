@@ -6,6 +6,7 @@
 #include <linux/kernel.h>
 #include <linux/bitops.h>
 #include <linux/sched.h>
+#include <linux/sched/signal.h>
 #include <linux/nsproxy.h>
 #include <linux/ipc_namespace.h>
 #include <linux/pid_namespace.h>
@@ -68,16 +69,20 @@ static struct ds_compat_field droid_lkm_fields[DROID_LKM_FIELD_COUNT] = {
 	DROID_LKM_FIELD(DROID_LKM_F_TASK_NSPROXY, task_struct, nsproxy)
 	DROID_LKM_FIELD(DROID_LKM_F_TASK_THREAD_PID, task_struct, thread_pid)
 	DROID_LKM_FIELD(DROID_LKM_F_TASK_TASKS, task_struct, tasks)
+	DROID_LKM_FIELD(DROID_LKM_F_TASK_THREAD_NODE, task_struct, thread_node)
 	DROID_LKM_FIELD(DROID_LKM_F_TASK_REAL_CRED, task_struct, real_cred)
 	DROID_LKM_FIELD(DROID_LKM_F_TASK_CRED, task_struct, cred)
 	DROID_LKM_FIELD(DROID_LKM_F_TASK_GROUP_LEADER, task_struct, group_leader)
 	DROID_LKM_FIELD(DROID_LKM_F_TASK_REAL_PARENT, task_struct, real_parent)
 	DROID_LKM_FIELD(DROID_LKM_F_TASK_SIGNAL, task_struct, signal)
+	DROID_LKM_FIELD(DROID_LKM_F_SIGNAL_THREAD_HEAD, signal_struct, thread_head)
 	DROID_LKM_FIELD(DROID_LKM_F_TASK_SIGHAND, task_struct, sighand)
 	DROID_LKM_FIELD(DROID_LKM_F_TASK_MM, task_struct, mm)
 	DROID_LKM_FIELD(DROID_LKM_F_TASK_FS, task_struct, fs)
 	DROID_LKM_FIELD(DROID_LKM_F_TASK_FLAGS, task_struct, flags)
 	DROID_LKM_FIELD(DROID_LKM_F_TASK_SE, task_struct, se)
+	DROID_LKM_FIELD(DROID_LKM_F_TASK_TIMER_SLACK_NS, task_struct, timer_slack_ns)
+	DROID_LKM_FIELD(DROID_LKM_F_TASK_SELF_EXEC_ID, task_struct, self_exec_id)
 	DROID_LKM_FIELD(DROID_LKM_F_SEQ_FILE_BUF, seq_file, buf)
 	DROID_LKM_FIELD(DROID_LKM_F_SEQ_FILE_COUNT, seq_file, count)
 	DROID_LKM_FIELD(DROID_LKM_F_SEQ_FILE_SIZE, seq_file, size)
@@ -192,21 +197,11 @@ static void droid_lkm_layout_manual(struct ds_compat_layout *l)
 #endif
 
 static bool droid_lkm_layout_trusted_flag;
+u32 droid_lkm_field_offs[DROID_LKM_FIELD_COUNT] __read_mostly;
 
 static bool droid_lkm_layout_verified(u8 state)
 {
-	if (state == DS_COMPAT_OK || state == DS_COMPAT_VERIFIED ||
-	    state == DS_COMPAT_ANCHORED)
-		return true;
-#ifdef DROID_LKM_LAYOUT_MANUAL
-	if (state == DS_COMPAT_MANUAL)
-		return true;
-#endif
-#if defined(DROID_LKM_LAYOUT_FALLBACK) || defined(DROID_LKM_LAYOUT_FORCE_BUILD)
-	return state == DS_COMPAT_BUILD;
-#else
-	return false;
-#endif
+	return ds_compat_layout_verified(state);
 }
 
 static bool droid_lkm_layout_field_verified(const char *type, const char *member)
@@ -314,11 +309,12 @@ bool droid_lkm_layout_ipcns_ok(u8 need)
 
 void droid_lkm_layout_init(void)
 {
+	unsigned int i;
+
 	droid_lkm_layout_trusted_flag = false;
+	memset(droid_lkm_field_offs, 0, sizeof(droid_lkm_field_offs));
 #ifdef DROID_LKM_LAYOUT_TEST_BUILD_SHIFT
 	{
-		unsigned int i;
-
 		for (i = 0; i < droid_lkm_layout.nfields; i++) {
 			struct ds_compat_field *f = &droid_lkm_layout.fields[i];
 
@@ -341,6 +337,8 @@ void droid_lkm_layout_init(void)
 #ifdef DROID_LKM_LAYOUT_MANUAL
 	droid_lkm_layout_manual(&droid_lkm_layout);
 #endif
+	for (i = 0; i < DROID_LKM_FIELD_COUNT; i++)
+		droid_lkm_field_offs[i] = droid_lkm_fields[i].live;
 	droid_lkm_layout_trusted_flag = droid_lkm_layout_required_ok();
 	if (!droid_lkm_layout_trusted_flag)
 		droid_lkm_warn("layout: kernel owned fields are not verified, namespace features stay off\n");
@@ -383,13 +381,6 @@ u32 droid_lkm_layout_build_off(enum droid_lkm_field_id id)
 		return 0;
 
 	return droid_lkm_fields[id].build;
-}
-
-u32 droid_lkm_layout_off(enum droid_lkm_field_id id)
-{
-	if (id >= DROID_LKM_FIELD_COUNT)
-		return 0;
-	return droid_lkm_fields[id].live;
 }
 
 static bool droid_lkm_layout_state_ok(u8 state)

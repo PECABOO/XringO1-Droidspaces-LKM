@@ -6,7 +6,7 @@ MDIR := $(realpath $(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 # make clean would wipe every target
 ODIR ?= $(MDIR)/out/$(if $(VER),$(VER),unknown)
 
-DEPS := Type_info KernCall HooKern vendorcompat
+DEPS := Type_info KernCall HooKern
 include $(MDIR)/mk/deps.mk
 
 # both ko's link the whole type info reader now
@@ -18,96 +18,15 @@ DEPS_OBJS_ALL := $(filter-out deps/HooKern/lib/hk_binder.o deps/HooKern/lib/hk_l
 # second ko in the same Kbuild: vendor compatibility fixups
 #   ghost task fallback for find_task_by_vpid
 #   oppo ddl history bounds
-# the vendor module supports 6.6 and 6.12 only; the main module is the one
-# being ported to the other branches
 VENDOR_VER := $(shell sed -n 's/.*UTS_RELEASE "\([0-9]*\.[0-9]*\).*/\1/p' \
 	$(KDIR)/include/generated/utsrelease.h 2>/dev/null)
-DLKM_OPT := $(strip $(if $(filter 6.6 6.12,$(VENDOR_VER)),\
-	$(shell grep -q ' nop_mnt_idmap$$' $(KDIR)/System.map 2>/dev/null && echo m),))
-obj-$(DLKM_OPT) += droid_lkm_vendor.o
+VENDOR_OPT := $(strip $(if $(filter 5.10 5.15 6.1 6.6 6.12 6.18,$(VENDOR_VER)),m,))
+obj-$(VENDOR_OPT) += droid_lkm_vendor.o
 DLC_VENDOR_OBJS := src/compat/vendor/compat_main.o src/compat/vendor/ghost.o \
 	src/compat/vendor/ddl_hit.o src/compat/vendor/vendor_syms.o \
 	src/compat/ds_compat.o src/compat/ds_layout_anchor.o \
 	src/hook/ds_hook.o
 droid_lkm_vendor-y := $(DLC_VENDOR_OBJS) $(DEPS_OBJS_ALL)
-
-# droid_lkm_misc.o is not built yet, it is unfinished; re-enable it with the
-# line below once its sources are ready
-# obj-$(DLKM_OPT) += droid_lkm_misc.o
-DLM_OBJS := src/misc/misc_main.o \
-	src/misc/misc_ksym.o \
-	src/misc/misc_scope.o \
-	src/misc/misc_proc.o \
-	src/misc/xt/xt_reg.o \
-	src/misc/xt/xt_addrtype.o \
-	src/misc/xt/xt_AUDIT.o \
-	src/misc/xt/xt_CHECKSUM.o \
-	src/misc/xt/xt_CLASSIFY.o \
-	src/misc/xt/xt_cluster.o \
-	src/misc/xt/xt_cgroup.o \
-	src/misc/xt/xt_comment.o \
-	src/misc/xt/xt_connlabel.o \
-	src/misc/xt/xt_connlimit.o \
-	src/misc/xt/xt_conntrack.o \
-	src/misc/xt/xt_cpu.o \
-	src/misc/xt/xt_dccp.o \
-	src/misc/xt/xt_devgroup.o \
-	src/misc/xt/xt_dscp.o \
-	src/misc/xt/xt_DSCP.o \
-	src/misc/xt/xt_ecn.o \
-	src/misc/xt/xt_esp.o \
-	src/misc/xt/xt_hl.o \
-	src/misc/xt/xt_HL.o \
-	src/misc/xt/xt_HMARK.o \
-	src/misc/xt/xt_ipcomp.o \
-	src/misc/xt/xt_iprange.o \
-	src/misc/xt/xt_l2tp.o \
-	src/misc/xt/xt_LED.o \
-	src/misc/xt/xt_length.o \
-	src/misc/xt/xt_limit.o \
-	src/misc/xt/xt_LOG.o \
-	src/misc/xt/xt_mac.o \
-	src/misc/xt/xt_mark.o \
-	src/misc/xt/xt_MASQUERADE.o \
-	src/misc/xt/xt_multiport.o \
-	src/misc/xt/xt_nat.o \
-	src/misc/xt/xt_NETMAP.o \
-	src/misc/xt/xt_NFLOG.o \
-	src/misc/xt/xt_NFQUEUE.o \
-	src/misc/xt/xt_owner.o \
-	src/misc/xt/xt_pkttype.o \
-	src/misc/xt/xt_policy.o \
-	src/misc/xt/xt_quota.o \
-	src/misc/xt/xt_RATEEST.o \
-	src/misc/xt/xt_rateest.o \
-	src/misc/xt/xt_realm.o \
-	src/misc/xt/xt_sctp.o \
-	src/misc/xt/xt_SECMARK.o \
-	src/misc/xt/xt_socket.o \
-	src/misc/xt/xt_state.o \
-	src/misc/xt/xt_statistic.o \
-	src/misc/xt/xt_string.o \
-	src/misc/xt/xt_tcpmss.o \
-	src/misc/xt/xt_TCPMSS.o \
-	src/misc/xt/xt_TCPOPTSTRIP.o \
-	src/misc/xt/xt_tcpudp.o \
-	src/misc/xt/xt_TEE.o \
-	src/misc/xt/xt_time.o \
-	src/misc/xt/xt_TPROXY.o \
-	src/misc/xt/xt_TRACE.o \
-	src/misc/xt/xt_u32.o \
-	src/misc/devtmpfs/devtmpfs.o \
-	src/misc/userns/userns_core.o \
-	src/misc/userns/userns_map.o \
-	src/misc/userns/userns_cred.o \
-	src/misc/userns/userns_nsops.o \
-	src/misc/userns/userns_owner.o \
-	src/misc/userns/userns_ids.o \
-	src/misc/userns/userns_proc.o \
-	src/misc/userns/userns_selftest.o \
-	src/misc/userns/userns_captrace.o \
-	src/misc/userns/userns_hooks.o
-droid_lkm_misc-y := $(DLM_OBJS) $(DEPS_OBJS_ALL)
 
 # the locked unmap entry moved twice, pick the unit by what the target kernel
 # carries rather than by a version number
@@ -163,8 +82,18 @@ droid_lkm-y := src/main/core/main.o src/main/core/ds_features.o \
 	$(DEPS_OBJS_ALL)
 
 ccflags-y += -std=gnu11
+# guarded module text needs landing pads in compiler generated switch tables
+ifeq ($(CONFIG_ARM64),y)
+ifeq ($(CONFIG_ARM64_PTR_AUTH_KERNEL),y)
+ccflags-y += $(call cc-option,-mbranch-protection=pac-ret+bti)
+else
+ccflags-y += $(call cc-option,-mbranch-protection=bti)
+endif
+endif
+
+# CALLER_GUARD relies on wrapper calls returning inside THIS_MODULE.
+ccflags-y += -fno-optimize-sibling-calls
 ccflags-y += -Wno-declaration-after-statement
-# dead static hk_build_jump in HooKern
 ccflags-y += -Wno-unused-function
 ccflags-y += -Wno-strict-prototypes
 ccflags-y += -I$(src)/src -I$(src)/src/compat/vendor
@@ -173,8 +102,6 @@ ccflags-y += -I$(src)/src/main/core -I$(src)/src/main/slot -I$(src)/src/main/pid
 ccflags-y += -I$(src)/src/main/ipcns -I$(src)/src/main/ipcns/sysv
 ccflags-y += -I$(src)/src/main/ipcns/mqueue -I$(src)/src/main/ipcns/sysctl
 ccflags-y += -I$(src)/src/main/ipcns/compat
-ccflags-y += -I$(src)/src/misc -I$(src)/src/misc/xt -I$(src)/src/misc/userns
-ccflags-y += -I$(src)/src/misc/devtmpfs
 ccflags-y += $(addprefix -I$(src)/,$(DEPS_INCS_ALL))
 
 # 6.18 turns on -Wmissing-prototypes, and this module both defines kernel
@@ -183,13 +110,12 @@ ccflags-y += $(addprefix -I$(src)/,$(DEPS_INCS_ALL))
 ccflags-y += -Wno-missing-prototypes
 
 # Strip host build paths from DWARF / __FILE__ / __bug_table strings.
-ccflags-y += -ffile-prefix-map=$(MDIR)=/ds-droid-lkm-build
-ifneq ($(KDIR),)
-ccflags-y += -ffile-prefix-map=$(abspath $(KDIR))=/ds-droid-lkm-build/kbuild
-endif
-ifneq ($(KSRC),)
-ccflags-y += -ffile-prefix-map=$(abspath $(KSRC))=/ds-droid-lkm-build/kernel-src
-endif
+_dlkm_prefix_ksrc := $(sort $(foreach p,$(srctree) $(abs_srctree) $(KSRC),$(if $(p),$(abspath $(p)) $(realpath $(p)))))
+_dlkm_prefix_kobj := $(sort $(foreach p,$(objtree) $(abs_objtree) $(KDIR),$(if $(p),$(abspath $(p)) $(realpath $(p)))))
+_dlkm_prefix_mod  := $(sort $(foreach p,$(MDIR) $(src),$(if $(p),$(abspath $(p)) $(realpath $(p)))))
+ccflags-y += $(foreach p,$(_dlkm_prefix_ksrc),-ffile-prefix-map=$(p)=ksrc -fmacro-prefix-map=$(p)=ksrc)
+ccflags-y += $(foreach p,$(_dlkm_prefix_kobj),-ffile-prefix-map=$(p)=kbuild -fmacro-prefix-map=$(p)=kbuild)
+ccflags-y += $(foreach p,$(_dlkm_prefix_mod),-ffile-prefix-map=$(p)=/ds-droid-lkm-build -fmacro-prefix-map=$(p)=/ds-droid-lkm-build)
 
 # KernCall: enable sys_call_table slot patching
 # off by default. enable with make DROID_LKM_LAYOUT_FALLBACK=1
@@ -205,15 +131,17 @@ endif
 ifneq ($(DROID_LKM_LAYOUT_TEST_BUILD_SHIFT),)
 ccflags-y += -DDROID_LKM_LAYOUT_TEST_BUILD_SHIFT=$(DROID_LKM_LAYOUT_TEST_BUILD_SHIFT)
 endif
+# HooKern linear mapping branch: compute phys via resolved memstart_addr instead of __pa()
+# ccflags-y += -DHK_NO_PA
 ccflags-y += -DCONFIG_KERNSC_PATCH -DCONFIG_KERNSC_DISCOVER
 
 .PHONY: all clean module
 all:
-	@mkdir -p $(sort $(dir $(addprefix $(ODIR)/,$(droid_lkm-y) $(droid_lkm_vendor-y) $(droid_lkm_misc-y))))
+	@mkdir -p $(sort $(dir $(addprefix $(ODIR)/,$(droid_lkm-y) $(droid_lkm_vendor-y))))
 	# 6.18 kbuild derives src from srcroot, older kernels ignore it
-	make -C $(KDIR) M=$(ODIR) src=$(MDIR) srcroot=$(MDIR) modules
+	$(MAKE) -C $(KDIR) M=$(ODIR) src=$(MDIR) srcroot=$(MDIR) modules
 clean:
-	make -C $(KDIR) M=$(ODIR) src=$(MDIR) srcroot=$(MDIR) clean
+	$(MAKE) -C $(KDIR) M=$(ODIR) src=$(MDIR) srcroot=$(MDIR) clean
 
 module:
 	gradle -q packageModule

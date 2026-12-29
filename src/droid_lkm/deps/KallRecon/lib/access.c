@@ -7,6 +7,7 @@
 
 #include <linux/module.h>
 #include <linux/printk.h>
+#include <linux/string.h>
 #include <linux/uaccess.h>
 #include <linux/kallsyms.h>
 #include "core.h"
@@ -20,14 +21,30 @@ int safe_read(void *dst, const void *src, size_t sz)
 	return copy_from_kernel_nofault(dst, src, sz);
 }
 
-/* empirically pick the address formula: try candidates in priority
- * order, the first one resolving to a real symbol wins. entries sampled
- * by the caller must sit inside [_stext, _end): head.text (arm64) and
- * the percpu block (x86) resolve to hex under every formula */
+int ks_sym_exact(const char *name)
+{
+	const char *p;
+
+	if (!name || (name[0] == '0' && name[1] == 'x')) {
+		return 0;
+	}
+	p = strrchr(name, '+');
+	if (!p) {
+		return 0;
+	}
+	return !strncmp(p, "+0x0/", 5) || !strncmp(p, "+0/", 3);
+}
+
+/* empirically pick the address formula first real symbol wins
+ * callers must sample inside _stext to _end
+ */
 int ks_addr_try(unsigned long rb, u32 off, int *mode)
 {
 	char name[KSYM_SYMBOL_LEN];
 
+	if (!rb) {
+		return 0;
+	}
 #ifdef CONFIG_X86_64
 	{
 		s32 so = (s32)off;
@@ -36,7 +53,7 @@ int ks_addr_try(unsigned long rb, u32 off, int *mode)
 
 		sprint_symbol(name, a);
 		ks_dbg("[kallrecon] try abs 0x%x -> 0x%lx '%s'\n", off, a, name);
-		if (!(name[0] == '0' && name[1] == 'x')) {
+		if (ks_sym_exact(name)) {
 			*mode = KS_MODE_ABSPCPU;
 			return 1;
 		}
@@ -44,16 +61,7 @@ int ks_addr_try(unsigned long rb, u32 off, int *mode)
 #endif
 	sprint_symbol(name, rb + off);
 	ks_dbg("[kallrecon] try rb  0x%x -> 0x%lx '%s'\n", off, rb + off, name);
-	if (!(name[0] == '0' && name[1] == 'x')) {
-		*mode = KS_MODE_RB;
-		return 1;
-	}
-	/* rb+off may land in the .head.text gap; kernel_base fixes the
-	 * verification while the rb+off value itself stays correct */
-	sprint_symbol(name, kernel_base + off);
-	ks_dbg("[kallrecon] try kb  0x%x -> 0x%lx '%s'\n", off, kernel_base + off,
-		name);
-	if (!(name[0] == '0' && name[1] == 'x')) {
+	if (ks_sym_exact(name)) {
 		*mode = KS_MODE_RB;
 		return 1;
 	}

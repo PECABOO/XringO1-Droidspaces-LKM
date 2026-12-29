@@ -16,6 +16,7 @@
 #include "ds_features.h"
 #include "ds_ti.h"
 #include "ds_ipcns.h"
+#include "ds_ipc_compat.h"
 #include "ds_ksym.h"
 #include "ds_pidns.h"
 #include "ds_proc.h"
@@ -58,13 +59,10 @@ static const char *const droid_lkm_probe_syms[] = {
 	"do_mmap",
 	"shmem_file_setup",
 	"__arm64_sys_unshare",
-	"__arm64_sys_clone",
-	"__arm64_sys_clone3",
 	"__arm64_sys_setns",
 	"__arm64_sys_reboot",
 	"sys_call_table",
 	"create_new_namespaces",
-	"copy_namespaces",
 	"copy_process",
 	"unshare_nsproxy_namespaces",
 	"check_unshare_flags",
@@ -100,7 +98,9 @@ static unsigned long __nocfi droid_lkm_hk_resolve(const char *name)
  * every write takes. the slot_on parameter brings the slot path back for a
  * kernel that allows it
  */
-static struct hk_cfg droid_lkm_hk_cfg = {
+static struct hk_env droid_lkm_hk_env = {
+	.size = sizeof(droid_lkm_hk_env),
+	.flags = HK_ENV_F_LM_DIRECT,
 	.resolve = droid_lkm_hk_resolve,
 	.write = hk_write_kernel,
 };
@@ -135,9 +135,9 @@ static int __init droid_lkm_init(void)
 	if (ret)
 		goto err_layout;
 
-	ret = hk_init(&droid_lkm_hk_cfg);
+	ret = hk_env_init(&droid_lkm_hk_env);
 	if (ret) {
-		droid_lkm_err("hk_init failed: %d\n", ret);
+		droid_lkm_err("hk_env_init failed: %d\n", ret);
 		goto err_layout;
 	}
 	/*
@@ -177,7 +177,7 @@ static int __init droid_lkm_init(void)
 	if (trusted) {
 		ret = droid_lkm_slot_init();
 		if (ret)
-			goto err_slot;
+			goto err_ipcns;
 	} else {
 		droid_lkm_warn("syscall slots stay off: kernel layout not verified\n");
 	}
@@ -208,6 +208,7 @@ static int __init droid_lkm_init(void)
 	if (!ds_hook_critical_ok() && !ds_hook_degrade_enabled()) {
 		droid_lkm_err("a container critical hook did not install, refusing to load: pass degrade=1 to run without it\n");
 		ret = -EOPNOTSUPP;
+		droid_lkm_status_exit();
 		goto err_slot;
 	}
 
@@ -218,9 +219,11 @@ static int __init droid_lkm_init(void)
 err_slot:
 	WRITE_ONCE(droid_lkm_ready, false);
 	droid_lkm_features_exit();
-	droid_lkm_status_exit();
 	droid_lkm_proc_exit();
 	droid_lkm_slot_exit();
+err_ipcns:
+	droid_lkm_pidns_stop_reaper();
+	droid_lkm_task_ipc_deferred_run();
 	droid_lkm_ipcns_exit();
 
 	droid_lkm_mqueue_fs_teardown();
@@ -228,7 +231,7 @@ err_pidns:
 	droid_lkm_pidns_exit();
 err_hk:
 	ds_hook_exit();
-	hk_exit();
+	hk_env_exit();
 err_layout:
 	droid_lkm_layout_exit();
 	return ret;
@@ -246,6 +249,7 @@ static void __exit droid_lkm_exit(void)
 	droid_lkm_proc_exit();
 	droid_lkm_slot_exit();
 
+	droid_lkm_pidns_stop_reaper();
 	droid_lkm_task_ipc_deferred_run();
 	droid_lkm_ipcns_exit();
 
@@ -253,7 +257,7 @@ static void __exit droid_lkm_exit(void)
 	droid_lkm_pidns_exit();
 	droid_lkm_keepalive_release();
 	ds_hook_exit();
-	hk_exit();
+	hk_env_exit();
 	droid_lkm_layout_exit();
 	droid_lkm_info("unloaded\n");
 }
@@ -264,4 +268,4 @@ module_exit(droid_lkm_exit);
 MODULE_LICENSE("GPL");
 MODULE_DESCRIPTION("Droidspaces kernel feature shim for stock GKI");
 MODULE_AUTHOR("dere3046");
-MODULE_VERSION("0.1.0");
+MODULE_VERSION("2.0.5");

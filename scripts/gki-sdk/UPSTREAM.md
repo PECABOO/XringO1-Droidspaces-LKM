@@ -1,7 +1,8 @@
-# UniOHOS/gki-sdk (vendored subset)
+# PaeoniaOS/gki-sdk (formerly UniOHOS/gki-sdk, vendored subset)
 
-- **Upstream**: <https://github.com/UniOHOS/gki-sdk>
-- **Pinned commit**: `084f767eecdd876c3140e7596518bd19b4844c1e`
+- **Upstream**: <https://github.com/PaeoniaOS/gki-sdk> (migrated from <https://github.com/UniOHOS/gki-sdk>)
+- **Pinned vendored commit**: `084f767eecdd876c3140e7596518bd19b4844c1e`
+- **Upstream sync check**: `PaeoniaOS/gki-sdk` `886845f` (2026-12-27) — the 3 vendored files below have **zero code changes** relative to our vendored copies.
 - **License**: MIT (`Copyright (c) 2026 UniOHOS Contributors`), see [`LICENSE`](LICENSE).
 
 ## Vendored files

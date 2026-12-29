@@ -4,6 +4,7 @@
  * Copyright (c) 2011 Patrick McHardy <kaber@trash.net>
  * The target keeps the NAT core but trims the module exports used by this table.
  */
+#include <linux/init.h>
 #include <linux/module.h>
 #include <linux/netfilter.h>
 #include <linux/netfilter_ipv6.h>
@@ -24,28 +25,31 @@
 	X(nf_nat_ipv6_register_fn) \
 	X(nf_nat_ipv6_unregister_fn)
 
-#define DECLARE_SYMBOL(name) static typeof(&name) ds_##name;
+#define DECLARE_SYMBOL(name) static typeof(&name) ds_##name __ro_after_init;
 NAT_SYMBOLS(DECLARE_SYMBOL)
 #undef DECLARE_SYMBOL
 
-static unsigned long __nocfi resolve(const char *name)
+static unsigned long __init resolve(const char *name)
 {
 	return kallrecon_klp ? kallrecon_klp(name) : 0;
 }
 
-static int resolve_nat_symbols(void)
+static int __init resolve_nat_symbols(void)
 {
 	find_kallsyms_base();
-	if (!kallrecon_klp)
+	if (!kallrecon_klp) {
+		pr_err("ds_ip6table_nat: kallrecon_klp unavailable\n");
 		return -ENODATA;
+	}
 
 #define RESOLVE_SYMBOL(name) \
 	do { \
-		ds_##name = (typeof(ds_##name))resolve(#name); \
-		if (!ds_##name) { \
+		unsigned long addr = resolve(#name); \
+		if (!addr) { \
 			pr_err("ds_ip6table_nat: missing %s\n", #name); \
 			return -ENOENT; \
 		} \
+		ds_##name = (typeof(ds_##name))addr; \
 	} while (0);
 	NAT_SYMBOLS(RESOLVE_SYMBOL)
 #undef RESOLVE_SYMBOL

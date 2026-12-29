@@ -8,6 +8,7 @@
 #include <linux/errno.h>
 #include <linux/kprobes.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/printk.h>
 #include <linux/sched.h>
 #include <linux/types.h>
@@ -28,8 +29,12 @@
  * freed, and every hook of a module protects the same one
  */
 static atomic_t g_redir_inflight = ATOMIC_INIT(0);
-static unsigned int g_redir_stuck;
+static atomic_t g_redir_stuck = ATOMIC_INIT(0);
 
+#ifndef HK_NO_COMPAT
+static DEFINE_MUTEX(g_redir_ctl_lock);
+
+#if !defined(HK_NO_KPROBE) && !defined(HK_NO_KRETPROBE)
 /*
  * resolved once, at install time and in process context: a kallsyms walk from a
  * breakpoint handler would be a walk on every redirected call
@@ -42,116 +47,149 @@ static module_put_fn g_module_put;
 
 static int hk_redir_pin_resolve(void)
 {
-	if (!g_module_get)
-		g_module_get = (module_get_fn)hk_resolve("try_module_get");
-	if (!g_module_put)
-		g_module_put = (module_put_fn)hk_resolve("module_put");
-	if (!g_module_get || !g_module_put)
+	if (!hk_resolve("unregister_kretprobe")) {
 		return -ENODATA;
+	}
+	if (!g_module_get) {
+		g_module_get = (module_get_fn)hk_resolve("try_module_get");
+	}
+	if (!g_module_put) {
+		g_module_put = (module_put_fn)hk_resolve("module_put");
+	}
+	if (!g_module_get || !g_module_put) {
+		return -ENODATA;
+	}
 	return 0;
 }
 
-static __nocfi bool hk_redir_get_ref(void)
+static __nocfi noinline bool hk_redir_get_ref(void)
 {
-	if (!g_module_get || !THIS_MODULE)
+	if (!g_module_get || !THIS_MODULE) {
 		return false;
+	}
 	return g_module_get(THIS_MODULE);
 }
 
-static __nocfi void hk_redir_put_ref(void)
+static __nocfi noinline void hk_redir_put_ref(void)
 {
-	if (!g_module_put || !THIS_MODULE)
+	if (!g_module_put || !THIS_MODULE) {
 		return;
+	}
 	g_module_put(THIS_MODULE);
 }
+#endif
 
-/* the completion signal: the replacement returned, so one reference goes back */
+static void hk_redir_stuck(struct hk_redir *r)
+{
+	if (!r->pending) {
+		r->pending = true;
+		atomic_inc(&g_redir_stuck);
+	}
+}
+
+#if !defined(HK_NO_INLINE) || !defined(HK_NO_KPROBE)
+static void hk_redir_unstuck(struct hk_redir *r)
+{
+	if (r->pending) {
+		r->pending = false;
+		atomic_dec_if_positive(&g_redir_stuck);
+	}
+}
+#endif
+
+#ifndef HK_NO_KPROBE
+#ifndef HK_NO_KRETPROBE
 static int hk_redir_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 {
 	(void)ri;
 	(void)regs;
-	atomic_dec(&g_redir_inflight);
 	hk_redir_put_ref();
+	/* finish the module put before publishing zero inflight calls */
+	smp_mb__before_atomic();
+	atomic_dec(&g_redir_inflight);
 	return 0;
 }
+#endif
 
-/*
- * the handler of every kprobe route hook. the probe is a member of the hook, so the
- * hook is what encloses it and one handler serves all of them
- */
 static int hk_redir_pre(struct kprobe *p, struct pt_regs *regs)
 {
 	struct hk_redir *r = container_of(p, struct hk_redir, u.kprobe.kp);
+#ifndef HK_NO_KRETPROBE
 	bool pinned = false;
+#endif
 
-	if (!READ_ONCE(r->live))
+	if (!READ_ONCE(r->live)) {
 		return 0;
-
-	/*
-	 * the reference comes before the marker is set: a task that cannot be pinned
-	 * must not be marked as redirected either, or it would never be redirected
-	 * again
-	 */
-	if (r->pin) {
-		if (!hk_redir_get_ref())
-			return 0;
-		pinned = true;
 	}
 
-	if (r->guard == HK_REDIR_GUARD_CALLER) {
-		/*
-		 * the return address says who called: a call from the module the hook
-		 * lives in is the replacement reaching for the original, which is what
-		 * the original instruction has to run for
-		 */
-		if (within_module(hk_pac_strip(regs->regs[30]), THIS_MODULE)) {
-			if (pinned)
-				hk_redir_put_ref();
+#ifndef HK_NO_KRETPROBE
+	if (r->pin) {
+		if (!hk_redir_get_ref()) {
 			return 0;
 		}
+		pinned = true;
+	}
+#endif
+
+	if (r->guard == HK_REDIR_GUARD_CALLER) {
+		if (within_module(hk_pac_strip(regs->regs[HK_REG_LR]),
+				  THIS_MODULE)) {
+			goto out;
+		}
 	} else if (!hk_redir_guard_enter(r)) {
-		if (pinned)
-			hk_redir_put_ref();
-		return 0;
+		goto out;
 	}
 
-	if (pinned)
+#ifndef HK_NO_KRETPROBE
+	if (pinned) {
 		atomic_inc(&g_redir_inflight);
+	}
+#endif
 	hk_regs_redirect(regs, READ_ONCE(r->repl));
 	return 1;
+
+out:
+#ifndef HK_NO_KRETPROBE
+	if (pinned) {
+		hk_redir_put_ref();
+	}
+#endif
+	return 0;
 }
+#endif
 
 bool hk_redir_guard_enter(struct hk_redir *r)
 {
-	void *old;
+	unsigned long flags;
+	int err;
 
 	if (!r || !READ_ONCE(r->live))
 		return false;
-	/* the caller marker keeps no state, so there is nothing to enter */
 	if (r->guard != HK_REDIR_GUARD_TASK)
 		return true;
-	if (xa_load(&r->tasks, (unsigned long)current))
-		return false;
-	/*
-	 * the node comes from atomic memory on purpose: the handler runs with the
-	 * probed core parked, and a sleeping allocation here is the bug this replaces
-	 */
-	old = xa_store(&r->tasks, (unsigned long)current, r, GFP_ATOMIC);
-	return !xa_is_err(old);
+	xa_lock_irqsave(&r->tasks, flags);
+	err = __xa_insert(&r->tasks, (unsigned long)current, r, GFP_ATOMIC);
+	xa_unlock_irqrestore(&r->tasks, flags);
+	return err == 0;
 }
 
 void hk_redir_leave(struct hk_redir *r)
 {
-	if (!r || r->guard != HK_REDIR_GUARD_TASK)
+	unsigned long flags;
+
+	if (!r || r->guard != HK_REDIR_GUARD_TASK) {
 		return;
+	}
+	/*
+	 * Android 5.10 GKI trims __xa_erase out of KMI; xa_erase is
+	 * exported, so disable local irqs around it to preserve irq safety.
+	 */
+	local_irq_save(flags);
 	xa_erase(&r->tasks, (unsigned long)current);
+	local_irq_restore(flags);
 }
 
-/*
- * wait for the calls that are already inside a replacement to come back. the probe
- * is gone by the time this runs, so no new call starts and the count can only
- * fall. a replacement that never returns is reported instead of being waited for
- */
+#if !defined(HK_NO_KPROBE) && !defined(HK_NO_KRETPROBE)
 static int hk_redir_drain(void)
 {
 	unsigned int i;
@@ -163,30 +201,42 @@ static int hk_redir_drain(void)
 	}
 	return -EBUSY;
 }
+#endif
 
-static void hk_redir_stuck(void)
+static int hk_redir_install_at_locked(struct hk_redir *r, unsigned long addr,
+				      unsigned long repl,
+				      enum hk_redir_how how)
 {
-	g_redir_stuck++;
-}
-
-int hk_redir_install_at(struct hk_redir *r, unsigned long addr,
-			unsigned long repl, enum hk_redir_how how)
-{
+#ifdef HK_NO_KPROBE
+	(void)r;
+	(void)addr;
+	(void)repl;
+	(void)how;
+	return -EOPNOTSUPP;
+#else
 	enum hk_redir_guard guard;
 	hk_probe_adjust_fn adjust;
 	void *adjust_arg;
 	bool pin;
 	int ret;
 
-	if (!r || !addr || !repl)
+	if (!r || !addr || !repl) {
 		return -EINVAL;
-	/* the text route writes an entry it has to read and relocate first */
+	}
+	if (READ_ONCE(r->live) || r->pending) {
+		return -EALREADY;
+	}
+	if (!hk_insn_addr_ok(addr) || !hk_insn_addr_ok(repl))
+		return -EINVAL;
 	if (how != HK_REDIR_KPROBE)
 		return -EOPNOTSUPP;
 	if (r->guard != HK_REDIR_GUARD_TASK && r->guard != HK_REDIR_GUARD_CALLER)
 		return -EINVAL;
+#ifdef HK_NO_KRETPROBE
+	if (r->pin)
+		return -EOPNOTSUPP;
+#endif
 
-	/* what the caller named before the call, everything else is set here */
 	pin = r->pin;
 	guard = r->guard;
 	adjust = r->adjust;
@@ -201,62 +251,81 @@ int hk_redir_install_at(struct hk_redir *r, unsigned long addr,
 	r->addr = addr;
 	r->orig = addr;
 	r->repl = repl;
-	xa_init(&r->tasks);
+	xa_init_flags(&r->tasks, XA_FLAGS_LOCK_IRQ);
 
+#ifndef HK_NO_KRETPROBE
 	if (pin) {
-		/*
-		 * a pin that cannot be completed is refused, not dropped: a hook that
-		 * redirects without holding the reference would let the module be freed
-		 * under a call that is still running
-		 */
 		ret = hk_redir_pin_resolve();
-		if (ret)
+		if (ret) {
+			xa_destroy(&r->tasks);
 			return ret;
-		/*
-		 * the signal is armed before the redirect, so no call can be redirected
-		 * without the reference that accounts for it
-		 */
+		}
 		ret = hk_kretprobe_install_at(&r->retprobe, repl, hk_redir_ret);
-		if (ret)
+		if (ret) {
+			xa_destroy(&r->tasks);
 			return ret;
+		}
 	}
+#endif
 
-	/*
-	 * live before the probe is armed: a call can be redirected the moment
-	 * register_kprobe returns, and the handler has to see a hook it may enter
-	 */
-	r->live = true;
+	WRITE_ONCE(r->live, true);
+	smp_wmb();
 	r->u.kprobe.adjust = adjust;
 	r->u.kprobe.arg = adjust_arg;
 	ret = hk_kprobe_install_at(&r->u.kprobe, addr, hk_redir_pre);
 	if (ret) {
-		r->live = false;
-		if (pin)
-			hk_kretprobe_remove(&r->retprobe);
+		WRITE_ONCE(r->live, false);
+#ifndef HK_NO_KRETPROBE
+		if (pin) {
+			int rret;
+
+			rret = hk_kretprobe_remove(&r->retprobe);
+			if (rret) {
+				hk_redir_stuck(r);
+				return ret;
+			}
+		}
+#endif
 		xa_destroy(&r->tasks);
 		return ret;
 	}
 	return 0;
+#endif
 }
 
-int hk_redir_install(struct hk_redir *r, const char *sym, const char *repl_sym,
-		     enum hk_redir_how how)
+int hk_redir_install_at(struct hk_redir *r, unsigned long addr,
+			unsigned long repl, enum hk_redir_how how)
+{
+	int ret;
+
+	mutex_lock(&g_redir_ctl_lock);
+	ret = hk_redir_install_at_locked(r, addr, repl, how);
+	mutex_unlock(&g_redir_ctl_lock);
+	return ret;
+}
+
+static int hk_redir_install_locked(struct hk_redir *r, const char *sym,
+				   const char *repl_sym,
+				   enum hk_redir_how how)
 {
 	unsigned long addr;
 	unsigned long repl;
 	int ret;
 
-	if (!r || !sym || !repl_sym)
+	if (!r || !sym || !repl_sym) {
 		return -EINVAL;
+	}
+	if (READ_ONCE(r->live) || r->pending) {
+		return -EALREADY;
+	}
 
 	if (how == HK_REDIR_TEXT) {
 #ifdef HK_NO_INLINE
-		/* the entry writer is not part of this build, so there is no text route */
 		return -EOPNOTSUPP;
 #else
 		enum hk_inline_ret_mode ret_mode = r->ret_mode;
+		struct hk_inline_cfg icfg;
 
-		/* neither of the two is a mechanism the entry writer has */
 		if (r->pin || r->guard != HK_REDIR_GUARD_TASK)
 			return -EOPNOTSUPP;
 		if (ret_mode < HK_INLINE_RET_DEFAULT || ret_mode > HK_INLINE_BR_X17)
@@ -269,13 +338,33 @@ int hk_redir_install(struct hk_redir *r, const char *sym, const char *repl_sym,
 		r->repl = hk_resolve(repl_sym);
 		if (!r->repl)
 			return -ENOENT;
-		r->u.text.ret_mode = ret_mode;
-		ret = hk_inline_hook(&r->u.text, sym, repl_sym);
+
+		memset(&icfg, 0, sizeof(icfg));
+		icfg.size = sizeof(icfg);
+		icfg.sym = sym;
+		icfg.wrapper_sym = repl_sym;
+		icfg.ret_mode = ret_mode;
+		ret = hk_inline_prepare(&r->u.text, &icfg);
 		if (ret)
 			return ret;
+
 		r->addr = r->u.text.addr;
 		r->orig = r->u.text.orig;
-		r->live = true;
+		WRITE_ONCE(r->live, true);
+		smp_wmb();
+		ret = hk_inline_enable(&r->u.text);
+		if (ret) {
+			if (r->u.text.pending) {
+				hk_redir_stuck(r);
+				WRITE_ONCE(r->live, false);
+				return ret;
+			}
+			WRITE_ONCE(r->live, false);
+			r->orig = 0;
+			r->addr = 0;
+			hk_inline_free(&r->u.text);
+			return ret;
+		}
 		return 0;
 #endif
 	}
@@ -287,75 +376,92 @@ int hk_redir_install(struct hk_redir *r, const char *sym, const char *repl_sym,
 	if (!repl)
 		return -ENOENT;
 
-	ret = hk_redir_install_at(r, addr, repl, how);
+	ret = hk_redir_install_at_locked(r, addr, repl, how);
 	if (ret)
 		return ret;
 	r->name = sym;
 	return 0;
 }
 
-int hk_redir_remove(struct hk_redir *r)
+int hk_redir_install(struct hk_redir *r, const char *sym, const char *repl_sym,
+		     enum hk_redir_how how)
 {
 	int ret;
 
-	/* a hook that could not be taken back is retried, one that is gone is not */
-	if (!r || (!r->live && !r->pending))
-		return -EINVAL;
+	mutex_lock(&g_redir_ctl_lock);
+	ret = hk_redir_install_locked(r, sym, repl_sym, how);
+	mutex_unlock(&g_redir_ctl_lock);
+	return ret;
+}
 
-	/* from here on a breakpoint that fires runs the original */
+static int hk_redir_remove_locked(struct hk_redir *r)
+{
+#if !defined(HK_NO_INLINE) || !defined(HK_NO_KPROBE)
+	int ret;
+#endif
+
+	if (!r || (!r->live && !r->pending)) {
+		return -EINVAL;
+	}
+
+	hk_redir_stuck(r);
 	WRITE_ONCE(r->live, false);
 
 	if (r->how == HK_REDIR_TEXT) {
-#ifndef HK_NO_INLINE
-		/* the disable, the grace period and the free, in that order */
-		hk_inline_unhook(&r->u.text);
-#endif
+#ifdef HK_NO_INLINE
+		return -EOPNOTSUPP;
+#else
+		ret = hk_inline_remove(&r->u.text);
+		if (ret) {
+			return ret;
+		}
+		hk_redir_unstuck(r);
 		return 0;
+#endif
 	}
 
+#ifdef HK_NO_KPROBE
+	return -EOPNOTSUPP;
+#else
 	ret = hk_kprobe_remove(&r->u.kprobe);
 	if (ret) {
-		r->pending = true;
-		hk_redir_stuck();
 		return ret;
 	}
 
 	if (r->pin) {
-		/*
-		 * the signal stays armed until the calls it accounts for are done: a
-		 * signal unregistered with an instance still in flight would drop the
-		 * reference that instance still owes
-		 */
+#ifndef HK_NO_KRETPROBE
 		ret = hk_redir_drain();
-		if (!ret)
+		if (!ret) {
 			ret = hk_kretprobe_remove(&r->retprobe);
+		}
 		if (ret) {
-			r->pending = true;
-			hk_redir_stuck();
 			return ret;
 		}
+#endif
 	} else {
-		/*
-		 * the probe is gone, so no new call can be redirected, but a core that
-		 * was already inside the replacement is still there and still owns an
-		 * entry in the marker. the grace period is what it takes for that core
-		 * to be out, the same wait hk_inline does before it frees a trampoline
-		 */
 		hk_wait_tasks_rcu();
 	}
 
 	xa_destroy(&r->tasks);
-	if (r->pending) {
-		r->pending = false;
-		if (g_redir_stuck)
-			g_redir_stuck--;
-	}
+	hk_redir_unstuck(r);
 	return 0;
+#endif
 }
+
+int hk_redir_remove(struct hk_redir *r)
+{
+	int ret;
+
+	mutex_lock(&g_redir_ctl_lock);
+	ret = hk_redir_remove_locked(r);
+	mutex_unlock(&g_redir_ctl_lock);
+	return ret;
+}
+#endif
 
 unsigned int hk_redir_pending(void)
 {
-	return READ_ONCE(g_redir_stuck);
+	return (unsigned int)atomic_read(&g_redir_stuck);
 }
 
 unsigned int hk_redir_inflight(void)

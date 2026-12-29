@@ -35,29 +35,38 @@ extern const struct proc_ns_operations droid_lkm_pidns_for_children_ops;
 
 int droid_lkm_pidns_init(void);
 
+void droid_lkm_pidns_stop_reaper(void);
 void droid_lkm_pidns_exit(void);
 void droid_lkm_pidns_exit_cleanup(struct task_struct *task);
 bool droid_lkm_pidns_nsproxy_enabled(void);
 
-struct pid_namespace *droid_lkm_pidns_create(struct pid_namespace *parent);
+struct user_namespace;
+
+struct pid_namespace *droid_lkm_pidns_create_for(struct pid_namespace *parent,
+						 struct user_namespace *user_ns);
 
 struct pid_namespace *droid_lkm_pidns_create_for_current(void);
 
 struct pid_namespace *droid_lkm_pidns_get(struct pid_namespace *ns);
 void droid_lkm_pidns_put(struct pid_namespace *ns);
+void droid_lkm_pidns_discard(struct pid_namespace *ns);
+void droid_lkm_pidns_untrack(struct pid_namespace *ns);
+
+#define DROID_LKM_PIDNS_MAX 4096
+unsigned int droid_lkm_pidns_tracked(void);
+unsigned int droid_lkm_pidns_object_bytes(void);
 
 bool droid_lkm_pidns_is_ours(struct pid_namespace *ns);
 
 struct pid_namespace *droid_lkm_pidns_task_for_children(struct task_struct *task);
 
 bool droid_lkm_pidns_busy(void);
+bool droid_lkm_keepalive_active(void);
 bool droid_lkm_pidns_ready(void);
 const char *droid_lkm_pidns_impl_name(void);
 const char *droid_lkm_pidns_backends(void);
 
 int droid_lkm_pidns_reboot(struct pid_namespace *ns, int cmd);
-
-void droid_lkm_pidns_queue_zap(struct pid_namespace *ns);
 
 void droid_lkm_pidns_sysctl_init(void);
 void droid_lkm_pidns_sysctl_exit(void);

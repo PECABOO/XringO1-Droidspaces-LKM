@@ -21,6 +21,7 @@
 #include "ds_ksym.h"
 #include "ds_shapes.h"
 #include "ds_nsops.h"
+#include "ds_ipcns.h"
 #include "ds_pidns.h"
 
 /*
@@ -36,7 +37,10 @@ static struct user_namespace *droid_lkm_pidns_ns_owner(struct ns_common *ns)
 
 static struct user_namespace *droid_lkm_ipcns_ns_owner(struct ns_common *ns)
 {
-	return container_of(ns, struct ipc_namespace, ns)->user_ns;
+	struct ipc_namespace *ipc_ns = (struct ipc_namespace *)(
+		(char *)ns - droid_lkm_ipcns_off(DROID_LKM_F_IPC_NS_NS));
+
+	return droid_lkm_ipcns_user_ns(ipc_ns);
 }
 
 struct droid_lkm_ns_ops_alias {
@@ -121,6 +125,7 @@ void droid_lkm_ns_neutralize(struct ns_common *ns, const struct proc_ns_operatio
 #elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0)
 	refcount_set(&ns->count, DROID_LKM_NS_LEAK_REFCOUNT);
 #endif
+	/* preserve existing ns_type on 6.18+; only swap callbacks to neutral ops */
 	ns->ops = ops;
 }
 
@@ -156,11 +161,12 @@ static int droid_lkm_host_pid_install(struct nsset *nsset, struct ns_common *ns)
 	 * child of it, so a task that sits in a fake level L namespace must not
 	 * be able to setns back onto the level 0 host entry
 	 */
-	if (droid_lkm_pidns_level(active) > 0 || active != &init_pid_ns)
+	if (droid_lkm_pidns_level(active) > 0 ||
+	    active != droid_lkm_ks.init_pid_ns)
 		return -EINVAL;
 
 	droid_lkm_nsproxy_set_pid_ns_for_children(nsset->nsproxy,
-						  &init_pid_ns);
+						  droid_lkm_ks.init_pid_ns);
 	return 0;
 }
 

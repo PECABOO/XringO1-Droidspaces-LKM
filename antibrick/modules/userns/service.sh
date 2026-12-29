@@ -21,8 +21,8 @@
 MODDIR=${0%/*}
 . "$MODDIR/common.sh"
 
-USERNS_HASH=a8b677e4e2669f1ef1dc1d4c5522d97a0c1d89c23d7e8f749680c99df3ecbbce
-ADDRTYPE_HASH=bd923c8922b860de01bb4b189c7882265318c3d386331d0a96c8240edf2ea4e0
+USERNS_HASH=b886be52db1ab7429bf9e67ae543e4a9e6c3542e3e41dae684b27c88a8e76003
+ADDRTYPE_HASH=7d1be40a10ee3b8b4596d573cb8dd298c1bdcb9eee16d5e5f83e55dfa72872e7
 PREFLIGHT=$MODDIR/bin/ds-preflight
 CONF=$MODDIR/etc/preflight.conf
 MODE_FILE=$MODDIR/mode
@@ -154,9 +154,10 @@ ds_guard_bump armed_seq || {
 }
 sync
 
-ds_log 'userns service: loading USER_NS payload with activate=0 userns_device_test=1'
+IDMAP_BINDS=${ds_userns_idmap_binds:-1}
+ds_log "userns service: loading USER_NS payload with activate=0 userns_device_test=1 ds_userns_idmap_binds=${IDMAP_BINDS}"
 "$KSUD" insmod "$MODDIR/kernel/droidspaces-ns-o1-fuse-pidref-v35-current.ko" \
-    activate=0 userns_device_test=1 >>"$LOG" 2>&1
+    activate=0 userns_device_test=1 "ds_userns_idmap_binds=${IDMAP_BINDS}" >>"$LOG" 2>&1
 load_rc=$?
 
 if [ "$load_rc" -ne 0 ] || ! ds_is_loaded droidspaces_ns; then

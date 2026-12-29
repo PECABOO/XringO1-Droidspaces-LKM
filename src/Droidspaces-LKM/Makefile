@@ -28,7 +28,7 @@ ifeq ($(USERNS),1)
 droidspaces_ns-y += src/userns/user_namespace.o src/userns/credentials.o src/userns/utsname.o \
 	src/userns/live-credentials.o src/userns/live-proc.o src/userns/live-syscalls.o src/userns/live-fs-context.o src/userns/live-super.o \
 	src/userns/live-identity.o src/userns/live-groups.o src/userns/live-stat.o src/userns/live-capabilities.o \
-	src/userns/live-fuse.o src/userns/live-fuse-request.o src/userns/live-fuse-inode.o src/userns/live-fuse-dir.o src/userns/live-fuse-acl.o src/userns/fuse-original.o src/userns/syscall-original.o src/userns/live-netlink.o src/userns/live-sock.o src/userns/sock-original.o src/userns/live-scm.o src/userns/live-unix.o src/userns/live-cgroup.o src/userns/live-rstat.o src/userns/live-time.o src/userns/live-sysfs.o src/userns/live-proc-status.o src/userns/live-nsfs.o src/userns/nsfs-original.o src/userns/live-vfs.o src/userns/live-exec.o src/userns/live-mm.o src/userns/mm-original.o
+	src/userns/live-fuse.o src/userns/live-fuse-request.o src/userns/live-fuse-inode.o src/userns/live-fuse-dir.o src/userns/live-fuse-acl.o src/userns/fuse-original.o src/userns/syscall-original.o src/userns/live-netlink.o src/userns/live-sock.o src/userns/sock-original.o src/userns/live-scm.o src/userns/live-unix.o src/userns/live-cgroup.o src/userns/live-rstat.o src/userns/live-time.o src/userns/live-sysfs.o src/userns/live-proc-status.o src/userns/live-nsfs.o src/userns/nsfs-original.o src/userns/live-vfs.o src/userns/live-exec.o src/userns/live-mm.o src/userns/mm-original.o src/userns/live-idmap-binds.o
 ifeq ($(PORT_DIR),src/port618)
 droidspaces_ns-y += src/userns/live-ucounts-618.o src/userns/live-mount-618.o
 else
@@ -67,6 +67,13 @@ droidspaces_probe-y := src/probe.o $(addprefix vendor/kallrecon/,$(DEPS_LIB_OBJS
 endif
 ccflags-y += -I$(src)/vendor/kallrecon/lib -std=gnu11
 ccflags-y += -Wno-declaration-after-statement
+# Strip host build paths from __FILE__, __bug_table, and DWARF strings.
+_ds_prefix_ksrc := $(sort $(foreach p,$(srctree) $(abs_srctree) $(KSRC),$(if $(p),$(abspath $(p)) $(realpath $(p)))))
+_ds_prefix_kobj := $(sort $(foreach p,$(objtree) $(abs_objtree) $(KDIR),$(if $(p),$(abspath $(p)) $(realpath $(p)))))
+_ds_prefix_mod  := $(sort $(foreach p,$(src),$(if $(p),$(abspath $(p)) $(realpath $(p)))))
+ccflags-y += $(foreach p,$(_ds_prefix_ksrc),-ffile-prefix-map=$(p)=ksrc -fmacro-prefix-map=$(p)=ksrc)
+ccflags-y += $(foreach p,$(_ds_prefix_kobj),-ffile-prefix-map=$(p)=kbuild -fmacro-prefix-map=$(p)=kbuild)
+ccflags-y += $(foreach p,$(_ds_prefix_mod),-ffile-prefix-map=$(p)=msrc -fmacro-prefix-map=$(p)=msrc)
 
 $(obj)/%.o: $(src)/%.c $(recordmcount_source) FORCE
 	$(call if_changed_rule,cc_o_c)

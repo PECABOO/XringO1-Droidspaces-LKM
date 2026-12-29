@@ -22,16 +22,31 @@ typedef void (*unregister_kprobe_fn)(struct kprobe *p);
 typedef bool (*within_blacklist_fn)(unsigned long addr);
 typedef int (*core_text_fn)(unsigned long addr);
 typedef bool (*module_text_fn)(unsigned long addr);
+#ifndef CONFIG_KPROBES_ON_FTRACE
 typedef unsigned long (*ftrace_location_fn)(unsigned long ip);
+#endif
+
+static register_kprobe_fn g_register_kprobe;
+static unregister_kprobe_fn g_unregister_kprobe;
+static within_blacklist_fn g_within_blacklist;
+static core_text_fn g_core_text;
+static module_text_fn g_module_text;
+#ifndef CONFIG_KPROBES_ON_FTRACE
+static ftrace_location_fn g_ftrace_location;
+#endif
 
 /* one tracking node per live probe, the list has no ceiling */
 struct hk_kprobe_node {
 	struct list_head list;
 	struct hk_kprobe *hook;
+	bool installing;
+	bool removing;
+	unsigned int exit_gen;
 };
 
 static LIST_HEAD(g_kprobes);
 static DEFINE_SPINLOCK(g_kprobe_lock);
+static unsigned int g_kprobe_exit_gen;
 
 struct hk_blacklist_saved {
 	struct kprobe_blacklist_entry *entry;
@@ -44,97 +59,159 @@ static size_t g_blacklist_count;
 static bool g_blacklist_cleared;
 static DEFINE_MUTEX(g_blacklist_lock);
 
-static __nocfi int call_register_kprobe(struct kprobe *p)
+static __nocfi noinline int call_register_kprobe(struct kprobe *p)
 {
 	register_kprobe_fn fn;
 
-	fn = (register_kprobe_fn)hk_resolve("register_kprobe");
-	if (!fn)
+	fn = READ_ONCE(g_register_kprobe);
+	if (!fn) {
+		fn = (register_kprobe_fn)hk_resolve("register_kprobe");
+		WRITE_ONCE(g_register_kprobe, fn);
+	}
+	if (!fn) {
 		return -ENODATA;
+	}
 	return fn(p);
 }
 
-static __nocfi int call_unregister_kprobe(struct kprobe *p)
+static __nocfi noinline int call_unregister_kprobe(struct kprobe *p)
 {
 	unregister_kprobe_fn fn;
 
-	fn = (unregister_kprobe_fn)hk_resolve("unregister_kprobe");
-	if (!fn)
+	fn = READ_ONCE(g_unregister_kprobe);
+	if (!fn) {
+		fn = (unregister_kprobe_fn)hk_resolve("unregister_kprobe");
+		WRITE_ONCE(g_unregister_kprobe, fn);
+	}
+	if (!fn) {
 		return -ENODATA;
+	}
 	fn(p);
 	return 0;
 }
 
-static __nocfi bool call_within_blacklist(unsigned long addr)
+static __nocfi noinline bool call_within_blacklist(unsigned long addr)
 {
 	within_blacklist_fn fn;
 
-	fn = (within_blacklist_fn)hk_resolve("within_kprobe_blacklist");
+	fn = READ_ONCE(g_within_blacklist);
+	if (!fn) {
+		fn = (within_blacklist_fn)hk_resolve("within_kprobe_blacklist");
+		WRITE_ONCE(g_within_blacklist, fn);
+	}
 	return fn ? fn(addr) : false;
 }
 
-static __nocfi bool call_core_text(unsigned long addr)
+static __nocfi noinline bool call_core_text(unsigned long addr)
 {
 	core_text_fn fn;
 
-	fn = (core_text_fn)hk_resolve("core_kernel_text");
-	if (!fn)
-		return hk_ker_addr_ok(addr);
+	fn = READ_ONCE(g_core_text);
+	if (!fn) {
+		fn = (core_text_fn)hk_resolve("core_kernel_text");
+		WRITE_ONCE(g_core_text, fn);
+	}
+	if (!fn) {
+		return hk_addr_valid(addr);
+	}
 	return fn(addr);
 }
 
-static __nocfi bool call_module_text(unsigned long addr)
+static __nocfi noinline bool call_module_text(unsigned long addr)
 {
 	module_text_fn fn;
 
-	fn = (module_text_fn)hk_resolve("is_module_text_address");
+	fn = READ_ONCE(g_module_text);
+	if (!fn) {
+		fn = (module_text_fn)hk_resolve("is_module_text_address");
+		WRITE_ONCE(g_module_text, fn);
+	}
 	return fn ? fn(addr) : false;
 }
 
-/* the kernel takes core kernel text or module text, a rodata symbol is refused */
-static __nocfi bool call_text_addr(unsigned long addr)
-{
-	return call_core_text(addr) || call_module_text(addr);
-}
-
-static __nocfi unsigned long call_ftrace_location(unsigned long addr)
+#ifndef CONFIG_KPROBES_ON_FTRACE
+static __nocfi noinline unsigned long call_ftrace_location(unsigned long addr)
 {
 	ftrace_location_fn fn;
 
-	fn = (ftrace_location_fn)hk_resolve("ftrace_location");
+	fn = READ_ONCE(g_ftrace_location);
+	if (!fn) {
+		fn = (ftrace_location_fn)hk_resolve("ftrace_location");
+		WRITE_ONCE(g_ftrace_location, fn);
+	}
 	return fn ? fn(addr) : 0;
 }
-
-/*
- * the address gates of register_kprobe in its own order. every one of them
- * comes back as -EINVAL, so the caller has to be told which one fired
- */
-static __nocfi enum hk_kprobe_state hk_kprobe_gate_addr(unsigned long a,
-							const char **reason)
-{
-	if (!call_text_addr(a)) {
-		*reason = "not kernel text";
-		return HK_KPROBE_UNSUPPORTED;
-	}
-	if (call_within_blacklist(a)) {
-		*reason = "kprobe blacklist, clear with hk_kprobe_clear_blacklist";
-		return HK_KPROBE_BLACKLISTED;
-	}
-#ifndef CONFIG_KPROBES_ON_FTRACE
-	/* arm64 never selects it, there a recorded call site is refused */
-	if (call_ftrace_location(a) == a) {
-		*reason = "ftrace call site";
-		return HK_KPROBE_PATCHSITE;
-	}
 #endif
-	*reason = "no address gate matched";
-	return HK_KPROBE_OK;
+
+void hk_kprobe_probe_gates(unsigned long addr, const char *sym,
+			   u32 *gates_out, enum hk_kprobe_state *state_out,
+			   const char **reason_out)
+{
+	u32 gates = 0;
+	enum hk_kprobe_state st = HK_KPROBE_OK;
+	const char *rsn = "no address gate matched";
+
+	if (!hk_addr_valid(addr)) {
+		gates |= HK_KP_F_NOT_KERNEL;
+	} else {
+		if (addr & 3)
+			gates |= HK_KP_F_UNALIGNED;
+		if (call_core_text(addr))
+			gates |= HK_KP_F_KERNEL_TEXT;
+		if (call_module_text(addr))
+			gates |= HK_KP_F_MODULE_TEXT;
+		if (call_within_blacklist(addr))
+			gates |= HK_KP_F_BLACKLISTED;
+#ifndef CONFIG_KPROBES_ON_FTRACE
+		if (call_ftrace_location(addr) == addr)
+			gates |= HK_KP_F_FTRACE;
+#endif
+	}
+	if (sym && (str_has_prefix(sym, "__cfi_") ||
+		    str_has_prefix(sym, "__pfx_")))
+		gates |= HK_KP_F_CFI_PREFIX;
+
+	if (gates & HK_KP_F_CFI_PREFIX) {
+		st = HK_KPROBE_UNSUPPORTED;
+		rsn = "cfi preamble symbol";
+	} else if (gates & HK_KP_F_NOT_KERNEL) {
+		st = HK_KPROBE_UNSUPPORTED;
+		rsn = "not a kernel address";
+	} else if (gates & HK_KP_F_UNALIGNED) {
+		st = HK_KPROBE_UNSUPPORTED;
+		rsn = "unaligned address";
+	} else if (!(gates & (HK_KP_F_KERNEL_TEXT | HK_KP_F_MODULE_TEXT))) {
+		st = HK_KPROBE_UNSUPPORTED;
+		rsn = "not kernel text";
+	} else if (gates & HK_KP_F_BLACKLISTED) {
+		st = HK_KPROBE_BLACKLISTED;
+		rsn = "kprobe blacklist, clear with hk_kprobe_clear_blacklist";
+	} else if (gates & HK_KP_F_FTRACE) {
+		st = HK_KPROBE_PATCHSITE;
+		rsn = "ftrace call site";
+	}
+
+	if (gates_out)
+		*gates_out = gates;
+	if (state_out)
+		*state_out = st;
+	if (reason_out)
+		*reason_out = rsn;
 }
 
-static __nocfi enum hk_kprobe_state hk_kprobe_gate(const char *sym,
-						   unsigned long *addr,
-						   const char **reason)
+static __nocfi noinline enum hk_kprobe_state
+hk_kprobe_gate_addr(unsigned long a, const char **reason)
 {
+	enum hk_kprobe_state st;
+
+	hk_kprobe_probe_gates(a, NULL, NULL, &st, reason);
+	return st;
+}
+
+static __nocfi noinline enum hk_kprobe_state
+hk_kprobe_gate(const char *sym, unsigned long *addr, const char **reason)
+{
+	enum hk_kprobe_state st;
 	unsigned long a;
 
 	a = *sym ? hk_resolve(sym) : 0;
@@ -144,14 +221,11 @@ static __nocfi enum hk_kprobe_state hk_kprobe_gate(const char *sym,
 		return HK_KPROBE_UNRESOLVED;
 	}
 	*addr = a;
-
-	if (str_has_prefix(sym, "__cfi_") || str_has_prefix(sym, "__pfx_")) {
-		*reason = "cfi preamble symbol";
-		return HK_KPROBE_UNSUPPORTED;
-	}
-	return hk_kprobe_gate_addr(a, reason);
+	hk_kprobe_probe_gates(a, sym, NULL, &st, reason);
+	return st;
 }
 
+#ifndef HK_NO_COMPAT
 int hk_kprobe_check(const char *sym, struct hk_kprobe_report *out)
 {
 	if (!sym || !out)
@@ -172,8 +246,8 @@ int hk_kprobe_check_at(unsigned long addr, struct hk_kprobe_report *out)
 	out->state = hk_kprobe_gate_addr(addr, &out->reason);
 	return 0;
 }
+#endif
 
-/* an address and a symbol read the same in a log, one of them is just longer */
 static void hk_kprobe_label(const struct hk_kprobe *h, char *buf, size_t len)
 {
 	if (h->kp.symbol_name)
@@ -182,88 +256,49 @@ static void hk_kprobe_label(const struct hk_kprobe *h, char *buf, size_t len)
 		snprintf(buf, len, "0x%lx", (unsigned long)h->kp.addr);
 }
 
-/* a refused install names the symbol and the gate, never a bare errno */
 static void hk_kprobe_fail(const char *label, int ret,
 			   const struct hk_kprobe_report *rep)
 {
-	pr_warn("[lkmhook] kprobe %s failed %d %s\n", label, ret, rep->reason);
+	hk_log(HK_LOG_WARN, "kprobe %s failed %d %s\n", label, ret,
+	       rep->reason);
 }
 
-/*
- * the gate is asked only after the kernel refused, so a successful install costs
- * no resolver walk, and the label is the symbol for one route and the address for
- * the other because that is all either of them has
- */
 static void hk_kprobe_fail_route(const struct hk_kprobe *h, int ret)
 {
 	struct hk_kprobe_report rep;
-	char label[48];
+	char label[HK_PROBE_LABEL_LEN];
 
 	hk_kprobe_label(h, label, sizeof(label));
+	memset(&rep, 0, sizeof(rep));
 	if (h->kp.symbol_name) {
-		if (!hk_kprobe_check(h->kp.symbol_name, &rep))
-			hk_kprobe_fail(label, ret, &rep);
+		rep.state = hk_kprobe_gate(h->kp.symbol_name, &rep.addr,
+					   &rep.reason);
+		hk_kprobe_fail(label, ret, &rep);
 		return;
 	}
-	if (!hk_kprobe_check_at((unsigned long)h->kp.addr, &rep))
-		hk_kprobe_fail(label, ret, &rep);
+	rep.addr = (unsigned long)h->kp.addr;
+	rep.state = hk_kprobe_gate_addr(rep.addr, &rep.reason);
+	hk_kprobe_fail(label, ret, &rep);
 }
 
-/* an unregistered probe on module text is a use after free, say so */
 static int hk_kprobe_drop(struct hk_kprobe *h)
 {
-	char label[48];
+	char label[HK_PROBE_LABEL_LEN];
 
-	if (!call_unregister_kprobe(&h->kp))
+	if (!call_unregister_kprobe(&h->kp)) {
 		return 0;
+	}
 
 	hk_kprobe_label(h, label, sizeof(label));
-	pr_warn("[lkmhook] kprobe %s left registered, unregister_kprobe unresolved\n",
-		label);
+	hk_log(HK_LOG_WARN,
+	       "kprobe %s left registered, unregister_kprobe unresolved\n",
+	       label);
 	return -ENODATA;
 }
 
-/* allocate the node, register and track: the two installs differ in one field */
-static int hk_kprobe_add(struct hk_kprobe *h, unsigned long addr)
-{
-	struct hk_kprobe_node *node;
-	unsigned long flags;
-	char label[48];
-	int ret;
-
-	node = kzalloc(sizeof(*node), GFP_KERNEL);
-	if (!node) {
-		hk_kprobe_label(h, label, sizeof(label));
-		pr_warn("[lkmhook] kprobe %s failed -ENOMEM, no tracking node\n",
-			label);
-		return -ENOMEM;
-	}
-
-	ret = call_register_kprobe(&h->kp);
-	if (ret < 0) {
-		kfree(node);
-		hk_kprobe_fail_route(h, ret);
-		return ret;
-	}
-	h->orig = addr ? addr : (unsigned long)h->kp.addr;
-
-	node->hook = h;
-	spin_lock_irqsave(&g_kprobe_lock, flags);
-	list_add(&node->list, &g_kprobes);
-	spin_unlock_irqrestore(&g_kprobe_lock, flags);
-
-	hk_kprobe_label(h, label, sizeof(label));
-	pr_info("[lkmhook] kprobe %s @ 0x%lx\n", label, h->orig);
-	return 0;
-}
-
-/*
- * the caller named a landing rule, so the address the kernel would have used is
- * resolved here and handed to it once. a handle without one keeps the kernel's own
- * lookup and takes no new path
- */
-static int hk_kprobe_adjust_route(struct hk_kprobe *h, const char *sym,
-				  unsigned long *requested)
+static __nocfi noinline int
+hk_kprobe_adjust_route(struct hk_kprobe *h, const char *sym,
+		       unsigned long *requested)
 {
 	unsigned long addr;
 	unsigned long out;
@@ -280,6 +315,8 @@ static int hk_kprobe_adjust_route(struct hk_kprobe *h, const char *sym,
 	ret = h->adjust(addr, h->arg, &out);
 	if (ret)
 		return ret;
+	if (!hk_insn_addr_ok(out))
+		return -EINVAL;
 
 	*requested = addr;
 	h->kp.symbol_name = NULL;
@@ -287,59 +324,92 @@ static int hk_kprobe_adjust_route(struct hk_kprobe *h, const char *sym,
 	return 0;
 }
 
-int hk_kprobe_install(struct hk_kprobe *h, const char *sym,
-		      kprobe_pre_handler_t pre)
+static int hk_kprobe_install_one(struct hk_kprobe *h, const char *sym,
+				 unsigned long addr, kprobe_pre_handler_t pre)
 {
-	hk_probe_adjust_fn adjust;
-	unsigned long requested = 0;
-	void *arg;
+	struct hk_kprobe_node *node;
+	struct hk_kprobe_node *ent;
+	unsigned long requested = addr;
+	unsigned long flags;
+	char label[HK_PROBE_LABEL_LEN];
+	bool busy;
 	int ret;
 
-	if (!h || !sym || !pre)
-		return -EINVAL;
+	node = kzalloc(sizeof(*node), GFP_KERNEL);
+	if (!node) {
+		if (sym) {
+			strscpy(label, sym, sizeof(label));
+		} else {
+			snprintf(label, sizeof(label), "0x%lx", addr);
+		}
+		hk_log(HK_LOG_WARN,
+		       "kprobe %s failed -ENOMEM, no tracking node\n", label);
+		return -ENOMEM;
+	}
 
-	/* what the caller named before the call, everything else is set here */
-	adjust = h->adjust;
-	arg = h->arg;
+	spin_lock_irqsave(&g_kprobe_lock, flags);
+	list_for_each_entry(ent, &g_kprobes, list) {
+		if (ent->hook != h) {
+			continue;
+		}
+		busy = ent->installing || ent->removing;
+		spin_unlock_irqrestore(&g_kprobe_lock, flags);
+		kfree(node);
+		return busy ? -EBUSY : -EALREADY;
+	}
+	node->hook = h;
+	node->installing = true;
+	list_add(&node->list, &g_kprobes);
+	spin_unlock_irqrestore(&g_kprobe_lock, flags);
 
-	memset(h, 0, sizeof(*h));
-	h->adjust = adjust;
-	h->arg = arg;
+	memset(&h->kp, 0, sizeof(h->kp));
+	h->orig = 0;
 	h->kp.symbol_name = sym;
+	h->kp.addr = (kprobe_opcode_t *)addr;
 	h->kp.pre_handler = pre;
 
 	ret = hk_kprobe_adjust_route(h, sym, &requested);
-	if (ret)
-		return ret;
+	if (ret) {
+		goto err;
+	}
+	ret = call_register_kprobe(&h->kp);
+	if (ret) {
+		hk_kprobe_fail_route(h, ret);
+		goto err;
+	}
+	h->orig = requested ? requested : (unsigned long)h->kp.addr;
+	spin_lock_irqsave(&g_kprobe_lock, flags);
+	node->installing = false;
+	spin_unlock_irqrestore(&g_kprobe_lock, flags);
 
-	return hk_kprobe_add(h, requested);
+	hk_kprobe_label(h, label, sizeof(label));
+	hk_log(HK_LOG_INFO, "kprobe %s @ 0x%lx\n", label, h->orig);
+	return 0;
+
+err:
+	spin_lock_irqsave(&g_kprobe_lock, flags);
+	list_del(&node->list);
+	spin_unlock_irqrestore(&g_kprobe_lock, flags);
+	kfree(node);
+	return ret;
+}
+
+int hk_kprobe_install(struct hk_kprobe *h, const char *sym,
+		      kprobe_pre_handler_t pre)
+{
+	if (!h || !sym || !pre) {
+		return -EINVAL;
+	}
+	return hk_kprobe_install_one(h, sym, 0, pre);
 }
 
 int hk_kprobe_install_at(struct hk_kprobe *h, unsigned long addr,
 			 kprobe_pre_handler_t pre)
 {
-	hk_probe_adjust_fn adjust;
-	unsigned long requested = addr;
-	void *arg;
-	int ret;
-
-	if (!h || !addr || !pre)
+	if (!h || !addr || !pre || !hk_insn_addr_ok(addr)) {
 		return -EINVAL;
-
-	adjust = h->adjust;
-	arg = h->arg;
-
-	memset(h, 0, sizeof(*h));
-	h->adjust = adjust;
-	h->arg = arg;
-	h->kp.addr = (kprobe_opcode_t *)addr;
-	h->kp.pre_handler = pre;
-
-	ret = hk_kprobe_adjust_route(h, NULL, &requested);
-	if (ret)
-		return ret;
-
-	return hk_kprobe_add(h, requested);
+	}
+	return hk_kprobe_install_one(h, NULL, addr, pre);
 }
 
 int hk_kprobe_remove(struct hk_kprobe *h)
@@ -347,6 +417,7 @@ int hk_kprobe_remove(struct hk_kprobe *h)
 	struct hk_kprobe_node *node;
 	struct hk_kprobe_node *found = NULL;
 	unsigned long flags;
+	int ret;
 
 	if (!h)
 		return -EINVAL;
@@ -355,7 +426,11 @@ int hk_kprobe_remove(struct hk_kprobe *h)
 	list_for_each_entry(node, &g_kprobes, list) {
 		if (node->hook != h)
 			continue;
-		list_del(&node->list);
+		if (node->installing || node->removing) {
+			spin_unlock_irqrestore(&g_kprobe_lock, flags);
+			return -EBUSY;
+		}
+		node->removing = true;
 		found = node;
 		break;
 	}
@@ -365,9 +440,18 @@ int hk_kprobe_remove(struct hk_kprobe *h)
 	if (!found)
 		return 0;
 
-	/* unregister sleeps, it stays outside the list lock */
+	/* unregister sleeps, keep the reservation while outside the list lock */
+	ret = hk_kprobe_drop(h);
+	spin_lock_irqsave(&g_kprobe_lock, flags);
+	if (ret) {
+		found->removing = false;
+		spin_unlock_irqrestore(&g_kprobe_lock, flags);
+		return ret;
+	}
+	list_del(&found->list);
+	spin_unlock_irqrestore(&g_kprobe_lock, flags);
 	kfree(found);
-	return hk_kprobe_drop(h);
+	return 0;
 }
 
 int hk_kprobe_clear_blacklist(void)
@@ -384,7 +468,7 @@ int hk_kprobe_clear_blacklist(void)
 	}
 
 	head = (struct list_head *)hk_resolve("kprobe_blacklist");
-	if (!head || !hk_ker_addr_ok((unsigned long)head)) {
+	if (!head || !hk_addr_valid((unsigned long)head)) {
 		mutex_unlock(&g_blacklist_lock);
 		return -ENOENT;
 	}
@@ -406,6 +490,9 @@ int hk_kprobe_clear_blacklist(void)
 	list_for_each_entry(ent, head, list) {
 		if (!ent->start_addr || !ent->end_addr)
 			continue;
+		if (i >= count) {
+			break;
+		}
 		g_blacklist_saved[i].entry = ent;
 		g_blacklist_saved[i].start_addr = ent->start_addr;
 		g_blacklist_saved[i].end_addr = ent->end_addr;
@@ -414,9 +501,9 @@ int hk_kprobe_clear_blacklist(void)
 		i++;
 	}
 
-	g_blacklist_count = count;
+	g_blacklist_count = i;
 	g_blacklist_cleared = true;
-	pr_info("[lkmhook] kprobe blacklist cleared %zu entries\n", count);
+	hk_log(HK_LOG_INFO, "kprobe blacklist cleared %zu entries\n", i);
 	mutex_unlock(&g_blacklist_lock);
 	return 0;
 }
@@ -445,32 +532,55 @@ void hk_kprobe_restore_blacklist(void)
 	g_blacklist_saved = NULL;
 	g_blacklist_count = 0;
 	g_blacklist_cleared = false;
-	pr_info("[lkmhook] kprobe blacklist restored\n");
+	hk_log(HK_LOG_INFO, "kprobe blacklist restored\n");
 	mutex_unlock(&g_blacklist_lock);
 }
 
 void hk_kprobe_exit(void)
 {
 	struct hk_kprobe_node *node;
-	struct hk_kprobe_node *tmp;
-	LIST_HEAD(pending);
+	struct hk_kprobe_node *found;
 	unsigned long flags;
+	unsigned int gen;
+	int ret;
 
-	/* take the list off the lock first, unregister sleeps */
 	spin_lock_irqsave(&g_kprobe_lock, flags);
-	list_splice_init(&g_kprobes, &pending);
-	spin_unlock_irqrestore(&g_kprobe_lock, flags);
-
-	list_for_each_entry_safe(node, tmp, &pending, list) {
-		if (hk_kprobe_drop(node->hook))
-			continue;
-		list_del(&node->list);
-		kfree(node);
+	if (!++g_kprobe_exit_gen) {
+		g_kprobe_exit_gen = 1;
 	}
-
-	spin_lock_irqsave(&g_kprobe_lock, flags);
-	list_splice_tail(&pending, &g_kprobes);
+	gen = g_kprobe_exit_gen;
 	spin_unlock_irqrestore(&g_kprobe_lock, flags);
+
+	for (;;) {
+		found = NULL;
+		spin_lock_irqsave(&g_kprobe_lock, flags);
+		list_for_each_entry(node, &g_kprobes, list) {
+			if (node->installing || node->removing ||
+			    node->exit_gen == gen) {
+				continue;
+			}
+			node->removing = true;
+			node->exit_gen = gen;
+			found = node;
+			break;
+		}
+		spin_unlock_irqrestore(&g_kprobe_lock, flags);
+		if (!found) {
+			break;
+		}
+
+		ret = hk_kprobe_drop(found->hook);
+		spin_lock_irqsave(&g_kprobe_lock, flags);
+		if (ret) {
+			found->removing = false;
+		} else {
+			list_del(&found->list);
+		}
+		spin_unlock_irqrestore(&g_kprobe_lock, flags);
+		if (!ret) {
+			kfree(found);
+		}
+	}
 
 	hk_kprobe_restore_blacklist();
 }

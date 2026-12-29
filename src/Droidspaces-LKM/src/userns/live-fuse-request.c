@@ -218,3 +218,91 @@ ssize_t ds_userns_fuse_simple_request(struct mnt_idmap *idmap,
 		args->out_args[1].size = saved_size;
 	return ret;
 }
+
+/*
+ * T54-FUSE-Guard: Android 6.18.21 #if 0'd out the !fc->passthrough and
+ * !capable(CAP_SYS_ADMIN) checks in fs/fuse/backing.c:fuse_backing_open(),
+ * allowing FUSE_DEV_IOC_BACKING_OPEN even when FUSE_PASSTHROUGH is stripped
+ * from FUSE_INIT.  Fail closed (-EPERM) for every child userns connection;
+ * preserve native backing-open semantics verbatim for init_user_ns (Android
+ * MediaProvider / /storage/emulated/0).
+ *
+ * Hooked directly via HOOK() (no trampoline): fuse_backing_open() is only
+ * direct-called from fuse_dev_ioctl_backing_open(), so it may lack a kCFI
+ * typeid prefix word, and direct entry replacement avoids relocating any
+ * unverified prologue instructions while keeping strict kCFI intact.
+ */
+static void ds_fuse_backing_free(struct fuse_backing *fb)
+{
+	if (fb->file)
+		fput(fb->file);
+	put_cred(fb->cred);
+	kfree_rcu(fb, rcu);
+}
+
+static int ds_fuse_backing_id_alloc(struct fuse_conn *fc,
+				    struct fuse_backing *fb)
+{
+	int id;
+
+	idr_preload(GFP_KERNEL);
+	spin_lock(&fc->lock);
+	id = idr_alloc_cyclic(&fc->backing_files_map, fb, 1, 0, GFP_ATOMIC);
+	spin_unlock(&fc->lock);
+	idr_preload_end();
+
+	WARN_ON_ONCE(id == 0);
+	return id;
+}
+
+int ds_userns_fuse_backing_open(struct fuse_conn *fc,
+				struct fuse_backing_map *map)
+{
+	struct file *file;
+	struct super_block *backing_sb;
+	struct fuse_backing *fb;
+	int res;
+
+	if (!fc || ds_fuse_normalize_user_ns(fc->user_ns) != &init_user_ns)
+		return -EPERM;
+
+	if (map->flags || map->padding)
+		return -EINVAL;
+
+	file = fget_raw(map->fd);
+	if (!file)
+		return -EBADF;
+
+	res = d_is_dir(file->f_path.dentry) ? -EISDIR : -EINVAL;
+	if (!d_is_reg(file->f_path.dentry))
+		goto out_fput;
+
+	backing_sb = file_inode(file)->i_sb;
+	res = -ELOOP;
+	if (backing_sb->s_stack_depth >= fc->max_stack_depth)
+		goto out_fput;
+
+	fb = kmalloc(sizeof(struct fuse_backing), GFP_KERNEL);
+	res = -ENOMEM;
+	if (!fb)
+		goto out_fput;
+
+	fb->file = file;
+	fb->cred = prepare_creds();
+	if (!fb->cred) {
+		kfree(fb);
+		goto out_fput;
+	}
+	refcount_set(&fb->count, 1);
+
+	res = ds_fuse_backing_id_alloc(fc, fb);
+	if (res < 0)
+		ds_fuse_backing_free(fb);
+
+	return res;
+
+out_fput:
+	fput(file);
+	return res;
+}
+

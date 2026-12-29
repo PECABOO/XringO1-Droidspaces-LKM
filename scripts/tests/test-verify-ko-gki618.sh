@@ -59,6 +59,9 @@ fixture_fn:
     ret
 .size fixture_fn, .-fixture_fn
 
+.section .rodata,"a",@progbits
+.quad fixture_fn
+
 .section .gnu.linkonce.this_module,"aw",@progbits
 .space $size
 
@@ -216,6 +219,9 @@ cat >"$WORK/classic.s" <<'EOF'
 fixture_fn:
     ret
 .size fixture_fn, .-fixture_fn
+
+.section .rodata,"a",@progbits
+.quad fixture_fn
 .section .gnu.linkonce.this_module,"aw",@progbits
 .space 0x680
 .section .modinfo,"a",@progbits

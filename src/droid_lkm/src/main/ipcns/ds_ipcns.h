@@ -19,12 +19,23 @@ int droid_lkm_ipcns_init(void);
 void droid_lkm_ipcns_exit(void);
 
 
+struct user_namespace;
+
 struct ipc_namespace *droid_lkm_ipcns_create(void);
+struct ipc_namespace *droid_lkm_ipcns_create_for(struct user_namespace *user_ns);
 
 struct ipc_namespace *droid_lkm_ipcns_get(struct ipc_namespace *ns);
+struct ipc_namespace *droid_lkm_ipcns_get_not_zero(struct ipc_namespace *ns);
 void droid_lkm_ipcns_put(struct ipc_namespace *ns);
 
 bool droid_lkm_ipcns_is_ours(struct ipc_namespace *ns);
+bool droid_lkm_ipcns_is_kernel_owned(void);
+
+struct ipc_namespace *droid_lkm_copy_ipcs_wrap(unsigned long flags,
+					       struct user_namespace *user_ns,
+					       struct ipc_namespace *old_ns);
+void droid_lkm_put_ipcns_wrap(struct ipc_namespace *ns);
+void droid_lkm_ipcns_ops_put_wrap(struct ns_common *ns);
 
 
 bool droid_lkm_ipcns_is_host(struct ipc_namespace *ns);
@@ -32,17 +43,14 @@ struct ipc_namespace *droid_lkm_ipcns_host_ns(void);
 
 
 bool droid_lkm_ipcns_busy(void);
+void droid_lkm_ipcns_stats(struct seq_file *m);
+unsigned int droid_lkm_task_ipc_pending(void);
 bool droid_lkm_ipcns_ready(void);
-
-
-bool droid_lkm_ipcns_task_is_host(struct task_struct *task);
-
-
-bool droid_lkm_ipcns_in_use(struct ipc_namespace *ns);
 
 
 struct ipc_namespace *droid_lkm_ipcns_current(void);
 struct ipc_namespace *droid_lkm_ipcns_task_ns(struct task_struct *task);
+struct ipc_namespace *droid_lkm_ipcns_task_ns_get(struct task_struct *task);
 
 u32 droid_lkm_ipcns_off(enum droid_lkm_field_id id);
 
@@ -99,4 +107,4 @@ static inline void droid_lkm_ipcns_set_mq_mnt(struct ipc_namespace *ns,
 	droid_lkm_ns_ptr(ns, DROID_LKM_F_IPC_NS_MQ_MNT, struct vfsmount) = mnt;
 }
 
-#endif /* DROID_LKM_IPCNS_H */
+#endif

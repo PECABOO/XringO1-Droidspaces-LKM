@@ -10,7 +10,9 @@
 #   3. scripts/gki-extmodversions-gate.py (Linux 6.18 EXTENDED_MODVERSIONS
 #      __version_ext_crcs / __version_ext_names structure + optional
 #      Module.symvers CRC verification)
-#   4. optional --abi-gate: scripts/gki-sdk/abi-gate.py against --symvers
+#   4. scripts/audit-ko-relocs.sh      (R_AARCH64_CALL26/JUMP26 must not target
+#      OBJECT/COMMON data symbols, matched by exact .symtab index)
+#   5. optional --abi-gate: scripts/gki-sdk/abi-gate.py against --symvers
 #
 # Usage:
 #   scripts/verify-ko-gki618.sh [options] module.ko [module.ko ...]
@@ -30,10 +32,11 @@ REPO=$(cd -- "$HERE/.." && pwd -P)
 AUDIT="$REPO/antibrick/tools/audit-kcfi.py"
 KCFI_GATE="$HERE/gki-sdk/kcfi-ko-gate.py"
 EXT_GATE="$HERE/gki-extmodversions-gate.py"
+RELOC_AUDIT="$HERE/audit-ko-relocs.sh"
 ABI_GATE="$HERE/gki-sdk/abi-gate.py"
 
 usage() {
-    sed -n '3,26p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '3,28p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 SYMVERS=
@@ -129,7 +132,7 @@ for tool in python3 aarch64-linux-gnu-readelf aarch64-linux-gnu-objdump; do
     }
 done
 
-for script in "$AUDIT" "$KCFI_GATE" "$EXT_GATE" "$ABI_GATE"; do
+for script in "$AUDIT" "$KCFI_GATE" "$EXT_GATE" "$RELOC_AUDIT" "$ABI_GATE"; do
     [ -f "$script" ] || { echo "error: missing gate script: $script" >&2; exit 2; }
 done
 
@@ -241,7 +244,18 @@ PY
         mod_fail=1
     fi
 
-    # 4. Optional full ABI gate against Module.symvers.
+    # 4. ARM64 branch relocation audit (CALL26/JUMP26 -> OBJECT/COMMON).
+    reloc_out=$(sh "$RELOC_AUDIT" "$ko" 2>&1)
+    reloc_rc=$?
+    if [ "$reloc_rc" -eq 0 ]; then
+        echo "[audit-ko-relocs] PASS $reloc_out"
+    else
+        echo "[audit-ko-relocs] FAIL"
+        printf '%s\n' "$reloc_out" | sed 's/^/    /' >&2
+        mod_fail=1
+    fi
+
+    # 5. Optional full ABI gate against Module.symvers.
     if [ "$RUN_ABI_GATE" -eq 1 ]; then
         ABIDIR="$TMP/abi.$index"
         mkdir -p -- "$ABIDIR"

@@ -1,6 +1,5 @@
 # <name> <rev>
-KallRecon 861480f
-Type_info 7182dae
-KernCall cdec722
-HooKern fb54100
-vendorcompat -
+KallRecon 60df897e8d09a9b616637f6d101126f71e199f33
+Type_info b5467a4c3b9d95998d126459ba6f53f263ea4a22
+KernCall 284b5040a269b9ac20820cabd279e4dfdf0c32bf
+HooKern 4056204b85dd2bbde2d2d49ebd7448c2240ab921

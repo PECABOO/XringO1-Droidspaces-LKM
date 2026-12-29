@@ -269,8 +269,7 @@ void sem_init_ns(struct ipc_namespace *ns)
 
 void sem_init(void)
 {
-	sem_init_ns(&init_ipc_ns);
-	ipc_init_proc_interface("sysvipc/sem",
+	ipc_init_proc_interface("sem",
 				"       key      semid perms      nsems   uid   gid  cuid  cgid      otime      ctime\n",
 				IPC_SEM_IDS, sysvipc_sem_proc_show);
 }
@@ -2167,7 +2166,8 @@ long __do_semtimedop(int semid, struct sembuf *sops,
 		rcu_read_unlock();
 
 		timed_out = !schedule_hrtimeout_range(exp,
-				current->timer_slack_ns, HRTIMER_MODE_ABS);
+				droid_lkm_task_timer_slack_ns(current),
+				HRTIMER_MODE_ABS);
 
 		/*
 		 * fastpath: the semop has completed, either successfully or
@@ -2339,13 +2339,12 @@ void droid_lkm_exit_sem_impl(struct task_struct *tsk, struct ipc_namespace *ns)
 {
 	struct sem_undo_list *ulp;
 
-	
-	if (!ns)
-		ns = droid_lkm_ipcns_task_ns(tsk);
-
 	ulp = droid_lkm_task_undo_list(tsk);
 	if (!ulp)
 		return;
+
+	if (!ns)
+		ns = droid_lkm_ipcns_task_ns(tsk);
 	droid_lkm_task_undo_list_set(tsk, NULL);
 
 	if (!refcount_dec_and_test(&ulp->refcnt))

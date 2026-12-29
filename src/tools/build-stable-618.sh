@@ -91,11 +91,11 @@ bash "$kernel_source/scripts/syscallhdr.sh" \
     --abis common,64,renameat,rlimit,memfd_secret --emit-nr \
     "$kernel_source/scripts/syscall.tbl" "$stage/generated/asm/unistd_64.h"
 
-prefix_flags="-ffile-prefix-map=$root=/ds-stable-build"
-prefix_flags+=" -ffile-prefix-map=$stage=/ds-stable-build/stage"
-prefix_flags+=" -ffile-prefix-map=$kernel_source=/ds-stable-build/kernel-src"
-prefix_flags+=" -ffile-prefix-map=$kernel_build=/ds-stable-build/kbuild"
-prefix_flags+=" -ffile-prefix-map=$output=/ds-stable-build/out"
+prefix_flags="-ffile-prefix-map=$root=/ds-stable-build -fmacro-prefix-map=$root=/ds-stable-build"
+prefix_flags+=" -ffile-prefix-map=$stage=/ds-stable-build/stage -fmacro-prefix-map=$stage=/ds-stable-build/stage"
+prefix_flags+=" -ffile-prefix-map=$kernel_source=ksrc -fmacro-prefix-map=$kernel_source=ksrc"
+prefix_flags+=" -ffile-prefix-map=$kernel_build=kbuild -fmacro-prefix-map=$kernel_build=kbuild"
+prefix_flags+=" -ffile-prefix-map=$output=/ds-stable-build/out -fmacro-prefix-map=$output=/ds-stable-build/out"
 
 common_cflags="-fsanitize=kcfi -fsanitize-cfi-icall-experimental-normalize-integers -ffixed-x18"
 common_cflags+=" -mbranch-protection=pac-ret+bti -fno-stack-check -I$stage/generated"

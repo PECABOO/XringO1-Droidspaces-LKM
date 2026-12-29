@@ -69,7 +69,7 @@ unsigned long hk_unwrap_trampoline_depth(unsigned long addr, unsigned int max_ho
 	}
 
 	for (hops = 0; hops < max_hops; hops++) {
-		if (!addr || !hk_ker_addr_ok(addr) || (addr & 3)) {
+		if (!addr || !hk_addr_valid(addr) || (addr & 3)) {
 			return addr;
 		}
 
@@ -92,7 +92,7 @@ unsigned long hk_unwrap_trampoline_depth(unsigned long addr, unsigned int max_ho
 		if (hk_insn_is_b(insn0)) {
 			off = hk_insn_decode_imm26(insn0);
 			next = (unsigned long)((s64)pc + off);
-			if (next == addr || !hk_ker_addr_ok(next) || (next & 3)) {
+			if (next == addr || !hk_addr_valid(next) || (next & 3)) {
 				break;
 			}
 			for (i = 0; i <= hops; i++) {
@@ -109,11 +109,11 @@ unsigned long hk_unwrap_trampoline_depth(unsigned long addr, unsigned int max_ho
 			if (copy_from_kernel_nofault(&insn1, (const void *)(pc + 4), sizeof(insn1)) == 0) {
 				if (insn1 == HK_INSN_BR_X16) {
 					lit_addr = (unsigned long)((s64)pc + hk_insn_decode_imm19(insn0));
-					if ((lit_addr & 7) == 0 && hk_ker_addr_ok(lit_addr)) {
+					if ((lit_addr & 3) == 0 && hk_addr_valid(lit_addr)) {
 						lit_val = 0;
 						if (copy_from_kernel_nofault(&lit_val, (const void *)lit_addr, sizeof(lit_val)) == 0) {
 							if (lit_val && lit_val != addr &&
-							    hk_ker_addr_ok(lit_val) && (lit_val & 3) == 0) {
+							    hk_addr_valid(lit_val) && (lit_val & 3) == 0) {
 								for (i = 0; i <= hops; i++) {
 									if (visited[i] == lit_val) {
 										return lit_val;
@@ -161,6 +161,7 @@ int hk_probe_call_site(struct hk_call_site *site)
 	unsigned long cur_addr;
 	unsigned long target;
 	unsigned long max_forward_pc;
+	unsigned long scan_end;
 	unsigned long fwd;
 	unsigned long next;
 	unsigned long unwrapped_callee;
@@ -204,7 +205,7 @@ int hk_probe_call_site(struct hk_call_site *site)
 		return -EINVAL;
 	}
 
-	if (!hk_ker_addr_ok(site->caller_addr) || !hk_ker_addr_ok(site->callee_addr)) {
+	if (!hk_addr_valid(site->caller_addr) || !hk_addr_valid(site->callee_addr)) {
 		site->state = HK_CALL_STATE_ERROR;
 		return -EINVAL;
 	}
@@ -238,7 +239,9 @@ int hk_probe_call_site(struct hk_call_site *site)
 
 	if (!site->caller_size && !site->caller_end) {
 		unwrapped_caller = hk_unwrap_trampoline_depth(site->caller_addr, effective_hops);
-		if (hk_match_target(unwrapped_caller, site->callee_addr, unwrapped_callee, effective_hops)) {
+		if (unwrapped_caller != site->caller_addr &&
+		    hk_match_target(unwrapped_caller, site->callee_addr,
+				    unwrapped_callee, effective_hops)) {
 			first_insn = 0;
 			site->b_count = 1;
 			site->offsets[0] = 0;
@@ -254,7 +257,7 @@ int hk_probe_call_site(struct hk_call_site *site)
 			site->state = HK_CALL_STATE_TAIL;
 			return 0;
 		}
-		if (!hk_ker_addr_ok(unwrapped_caller) || (unwrapped_caller & 3)) {
+		if (!hk_addr_valid(unwrapped_caller) || (unwrapped_caller & 3)) {
 			site->state = HK_CALL_STATE_ERROR;
 			return -EINVAL;
 		}
@@ -286,7 +289,7 @@ int hk_probe_call_site(struct hk_call_site *site)
 	if (!has_explicit_bound) {
 		next = hk_resolve_next(site->caller_addr);
 		if (next && next > site->caller_addr &&
-		    (next & 3) == 0 && hk_ker_addr_ok(next)) {
+		    (next & 3) == 0 && hk_addr_valid(next)) {
 			next_words = (next - site->caller_addr) / 4;
 			if (next_words < limit) {
 				limit = next_words;
@@ -296,6 +299,11 @@ int hk_probe_call_site(struct hk_call_site *site)
 		}
 	}
 
+	if (limit > (ULONG_MAX - site->caller_addr) / 4) {
+		site->state = HK_CALL_STATE_ERROR;
+		return -EOVERFLOW;
+	}
+	scan_end = site->caller_addr + (limit * 4);
 	ret_seen = false;
 	max_forward_pc = site->caller_addr;
 
@@ -327,7 +335,8 @@ int hk_probe_call_site(struct hk_call_site *site)
 		}
 
 		fwd = decode_forward_branch(insn, cur_addr);
-		if (fwd > max_forward_pc && hk_ker_addr_ok(fwd)) {
+		if (fwd > max_forward_pc && fwd < scan_end &&
+		    hk_addr_valid(fwd)) {
 			max_forward_pc = fwd;
 		}
 
@@ -389,4 +398,216 @@ int hk_probe_call_sites(struct hk_call_site *sites, size_t count)
 	}
 
 	return ret;
+}
+
+static bool hk_data_is_adrp(u32 insn)
+{
+	return (insn & 0x9f000000U) == 0x90000000U;
+}
+
+static bool hk_data_is_add64_imm(u32 insn)
+{
+	return (insn & 0xffc00000U) == 0x91000000U;
+}
+
+static bool hk_data_is_ldr64_uoff(u32 insn)
+{
+	return (insn & 0xffc00000U) == 0xf9400000U;
+}
+
+static bool hk_data_is_ret(u32 insn)
+{
+	return (insn & 0xfffffc1fU) == 0xd65f0000U;
+}
+
+static bool hk_data_is_call(u32 insn)
+{
+	return (insn & 0xfc000000U) == 0x94000000U ||
+	       (insn & 0xfffffc1fU) == 0xd63f0000U;
+}
+
+static s64 hk_data_adrp_page(unsigned long pc, u32 insn)
+{
+	s64 imm;
+
+	imm = (((insn >> 5) & 0x7ffffU) << 2) | ((insn >> 29) & 0x3U);
+	if (imm & (1LL << 20)) {
+		imm -= (1LL << 21);
+	}
+	return (s64)(pc & ~0xfffUL) + (imm << 12);
+}
+
+static void hk_data_clobber(unsigned long *pages, bool *valid, u32 insn)
+{
+	u32 rt = insn & 0x1fU;
+	u32 rt2 = (insn >> 10) & 0x1fU;
+	u32 i;
+
+	if (hk_data_is_call(insn)) {
+		for (i = 0; i <= 18; i++) {
+			valid[i] = false;
+			pages[i] = 0;
+		}
+		return;
+	}
+	/* ldp invalidates both target registers */
+	if ((insn & 0x3e400000U) == 0x28400000U) {
+		if (rt < 31) {
+			valid[rt] = false;
+			pages[rt] = 0;
+		}
+		if (rt2 < 31) {
+			valid[rt2] = false;
+			pages[rt2] = 0;
+		}
+		return;
+	}
+	if ((insn & 0x3b000000U) == 0x39000000U ||
+	    (insn & 0x3b000000U) == 0x38000000U ||
+	    (insn & 0x3b000000U) == 0x18000000U ||
+	    (insn & 0x9f000000U) == 0x10000000U ||
+	    (insn & 0x1f000000U) == 0x11000000U ||
+	    (insn & 0x1f200000U) == 0x0b000000U ||
+	    (insn & 0x7f800000U) == 0x12800000U ||
+	    (insn & 0x7f800000U) == 0x52800000U ||
+	    (insn & 0x7f800000U) == 0x72800000U ||
+	    (insn & 0x7fe0ffe0U) == 0x2a0003e0U) {
+		if (rt < 31) {
+			valid[rt] = false;
+			pages[rt] = 0;
+		}
+	}
+}
+
+int hk_probe_data_refs(struct hk_data_scan *scan)
+{
+	unsigned long pages[32];
+	bool valid[32];
+	unsigned long pc;
+	unsigned long scan_end;
+	size_t limit;
+	size_t i;
+	u32 insn;
+	u32 rd;
+	u32 rn;
+	u32 imm12;
+	unsigned long slot;
+	bool has_bound;
+
+	if (!scan) {
+		return -EINVAL;
+	}
+	scan->scanned_insns = 0;
+	scan->flags = 0;
+	scan->ref_count = 0;
+	if (!scan->func_addr && scan->func_name) {
+		scan->func_addr = hk_resolve(scan->func_name);
+	}
+	if (!scan->func_addr) {
+		return -ENOENT;
+	}
+	if (!hk_insn_addr_ok(scan->func_addr)) {
+		return -EINVAL;
+	}
+
+	memset(pages, 0, sizeof(pages));
+	memset(valid, 0, sizeof(valid));
+	limit = scan->max_insns ? scan->max_insns : HK_DEFAULT_MAX_INSNS;
+	if (limit > HK_HARD_MAX_INSNS) {
+		limit = HK_HARD_MAX_INSNS;
+	}
+	has_bound = false;
+	scan_end = 0;
+	if (scan->func_end > scan->func_addr) {
+		scan_end = scan->func_end;
+		has_bound = true;
+	}
+	if (scan->func_size) {
+		unsigned long sz_end = scan->func_addr + scan->func_size;
+
+		if (!has_bound || sz_end < scan_end) {
+			scan_end = sz_end;
+			has_bound = true;
+		}
+	}
+
+	for (i = 0; i < limit; i++) {
+		pc = scan->func_addr + i * 4;
+		if (has_bound && pc >= scan_end) {
+			break;
+		}
+		if (copy_from_kernel_nofault(&insn, (const void *)pc,
+					     sizeof(insn))) {
+			scan->flags |= HK_SITE_F_FAULT;
+			return -EFAULT;
+		}
+		scan->scanned_insns++;
+		if (hk_data_is_adrp(insn)) {
+			rd = insn & 0x1fU;
+			if (rd < 31) {
+				pages[rd] = (unsigned long)hk_data_adrp_page(pc, insn);
+				valid[rd] = true;
+			}
+			continue;
+		}
+		if (hk_data_is_ldr64_uoff(insn)) {
+			rd = insn & 0x1fU;
+			rn = (insn >> 5) & 0x1fU;
+			imm12 = ((insn >> 10) & 0xfffU) << 3;
+			if (rn < 31 && valid[rn]) {
+				slot = pages[rn] + imm12;
+				if (scan->ref_count < HK_DATA_REF_MAX) {
+					struct hk_data_ref *r =
+						&scan->refs[scan->ref_count++];
+
+					r->slot = slot;
+					r->offset = (u32)(i * 4);
+					r->kind = HK_DATA_REF_ADRP_LDR;
+					r->reg = rd;
+				} else {
+					scan->flags |= HK_SITE_F_TRUNCATED;
+				}
+			}
+			if (rd < 31) {
+				valid[rd] = false;
+				pages[rd] = 0;
+			}
+			continue;
+		}
+		if (hk_data_is_add64_imm(insn)) {
+			rd = insn & 0x1fU;
+			rn = (insn >> 5) & 0x1fU;
+			imm12 = (insn >> 10) & 0xfffU;
+			if (insn & (1U << 22)) {
+				imm12 <<= 12;
+			}
+			if (rn < 31 && valid[rn]) {
+				slot = pages[rn] + imm12;
+				if (scan->ref_count < HK_DATA_REF_MAX) {
+					struct hk_data_ref *r =
+						&scan->refs[scan->ref_count++];
+
+					r->slot = slot;
+					r->offset = (u32)(i * 4);
+					r->kind = HK_DATA_REF_ADRP_ADD;
+					r->reg = rd;
+				} else {
+					scan->flags |= HK_SITE_F_TRUNCATED;
+				}
+			}
+			if (rd < 31) {
+				valid[rd] = false;
+				pages[rd] = 0;
+			}
+			continue;
+		}
+		if (!has_bound && hk_data_is_ret(insn)) {
+			break;
+		}
+		hk_data_clobber(pages, valid, insn);
+	}
+	if (i == limit) {
+		scan->flags |= HK_SITE_F_TRUNCATED;
+	}
+	return 0;
 }

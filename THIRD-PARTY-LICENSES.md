@@ -9,9 +9,9 @@ source lineage is in [`SOURCE-PROVENANCE.md`](SOURCE-PROVENANCE.md).
 
 ---
 
-## 1. Vendored MIT Component — UniOHOS/gki-sdk
+## 1. Vendored MIT Component — PaeoniaOS/gki-sdk (formerly UniOHOS/gki-sdk)
 
-- **Upstream**: <https://github.com/UniOHOS/gki-sdk>
+- **Upstream**: <https://github.com/PaeoniaOS/gki-sdk> (migrated from <https://github.com/UniOHOS/gki-sdk>)
 - **Pinned commit**: `084f767eecdd876c3140e7596518bd19b4844c1e`
 - **License**: MIT (`Copyright (c) 2026 UniOHOS Contributors`)
 - **Vendored location**: `scripts/gki-sdk/`
@@ -64,7 +64,9 @@ SOFTWARE.
 | `src/droid_lkm/webui/` | [Dere3046/_patchHarmony](https://github.com/Dere3046/_patchHarmony) | `MIT` | Standalone React / Vite / MDUI userspace frontend source |
 | Companion modules (`src/jinghu-optional-adaptation/`) | Linux Kernel 6.18.21 + `@ayyy7128` | `GPL-2.0` | `ds_devtmpfs.ko`, `ds_ip6table_nat.ko`, `ds_macvlan.ko`, `ds_xt_addrtype.ko` source and VM fixtures |
 | Linux Kernel / Android 17 GKI `6.18.21` | Linux kernel + Android GKI | `GPL-2.0-only` | Kernel headers, reference `.config` / `Module.symvers` / import list, companion driver origins |
-| `scripts/gki-sdk/` | [UniOHOS/gki-sdk](https://github.com/UniOHOS/gki-sdk) @ `084f767e` | `MIT` | Vendored minimal offline ELF / kCFI / GOT / CRC gates; upstream `LICENSE` preserved |
+| `scripts/audit-ko-relocs.sh`, `scripts/strip-ko.sh` | [Dere3046/_patchHarmony](https://github.com/Dere3046/_patchHarmony) (misc / PR #27) | `GPL-2.0-only` | Direct-branch-to-OBJECT relocation auditor and DWARF-only `.ko` strip tool, adapted for versioned `llvm-readelf-*` / `llvm-strip-*` |
+| `scripts/btf-ota-audit.py`, `scripts/multi-btf-manifest.py`, `scripts/multi-btf-dispatcher.sh`, `scripts/tests/test-t53-btf-engine.sh` | XringO1-Droidspaces-LKM (Track E / T53) | `LicenseRef-MITNC-1.0` | BTF-driven cross-OTA layout/signature auditor, multi-BTF manifest/packer, fail-closed dispatcher, and test suite |
+| `scripts/gki-sdk/` | [PaeoniaOS/gki-sdk](https://github.com/PaeoniaOS/gki-sdk) @ `084f767e` (formerly `UniOHOS/gki-sdk`) | `MIT` | Vendored minimal offline ELF / kCFI / GOT / CRC gates; upstream `LICENSE` preserved |
 | [ravindu644/Droidspaces-OSS](https://github.com/ravindu644/Droidspaces-OSS) | ravindu644 | `GPL-3.0` | Separate open-source Droidspaces runtime; ecosystem reference, not linked into kernel modules |
 | [tiann/KernelSU](https://github.com/tiann/KernelSU) | tiann | `GPL-3.0` | Separate KernelSU root/LKM framework; module scripts target its module interface |
 | [Hi-Jiajun/xiaomi-dijun-devicetree](https://github.com/Hi-Jiajun/xiaomi-dijun-devicetree) | Hi-Jiajun | `GPL-2.0` | XRING O1 hardware / device-tree reference cited for hardware context |
@@ -94,7 +96,7 @@ SOFTWARE.
 ## 4. Full License Texts
 
 - Project GPL-2.0: [`LICENSE`](LICENSE)
-- Vendored MIT (UniOHOS/gki-sdk): [`scripts/gki-sdk/LICENSE`](scripts/gki-sdk/LICENSE)
+- Vendored MIT (PaeoniaOS/gki-sdk, formerly UniOHOS/gki-sdk): [`scripts/gki-sdk/LICENSE`](scripts/gki-sdk/LICENSE)
   (also reproduced in Section 1 above)
 - Upstream kernel-module components: per-directory `LICENSE` files under
   `src/Droidspaces-LKM/LICENSE`, `src/Droidspaces-LKM/vendor/kallrecon/LICENSE`,

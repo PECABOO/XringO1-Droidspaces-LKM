@@ -28,6 +28,7 @@
 #ifdef DS_USERNS_LIVE
 #include "../userns/live.h"
 #include "../userns/live-fuse.h"
+#include "../userns/live-idmap-binds.h"
 #include <linux/user_namespace.h>
 #include <linux/utsname.h>
 extern u32 ds_userns_fuse_simple_request_original[];
@@ -298,6 +299,7 @@ static struct ds_hook hooks[] = {
 	HOOK_ORIGINAL("fuse_conn_init", ds_userns_fuse_conn_init_native,
 		ds_userns_fuse_conn_init_original),
 	HOOK_ORIGINAL("__fuse_simple_request", ds_userns_fuse_simple_request, ds_userns_fuse_simple_request_original),
+	HOOK("fuse_backing_open", ds_userns_fuse_backing_open),
 	HOOK("fuse_get_req", ds_userns_fuse_get_req),
 	HOOK("fuse_parse_param", ds_userns_fuse_parse_param),
 	HOOK("fuse_show_options", ds_userns_fuse_show_options),
@@ -476,6 +478,17 @@ static struct ds_hook hooks[] = {
 static bool hooks_prepared;
 
 static struct ds_hook proc_hooks[2];
+#ifdef DS_USERNS_LIVE
+static struct ds_hook idmap_hooks[] = {
+	HOOK("make_vfsuid", ds_userns_make_vfsuid),
+	HOOK("make_vfsgid", ds_userns_make_vfsgid),
+	HOOK("from_vfsuid", ds_userns_from_vfsuid),
+	HOOK("from_vfsgid", ds_userns_from_vfsgid),
+	HOOK_ORIGINAL("__arm64_sys_mount_setattr", __arm64_sys_ds_mount_setattr,
+		      (u32 *)ds_userns_mount_setattr_original),
+};
+static bool idmap_hooks_active;
+#endif
 
 static bool movable_prologue(u32 op)
 {
@@ -744,6 +757,29 @@ static int prepare_trampolines(void)
 			}
 		}
 	}
+#ifdef DS_USERNS_LIVE
+	if (idmap_hooks_active) {
+		for (i = 0; i < ARRAY_SIZE(idmap_hooks); i++) {
+			struct ds_hook *h = &idmap_hooks[i];
+			u32 code[10];
+
+			if (!h->original)
+				continue;
+			memcpy(code, h->saved, sizeof(h->saved));
+			code[5] = aarch64_insn_gen_branch_imm((unsigned long)&h->original[5],
+				h->address + sizeof(h->saved), AARCH64_INSN_BRANCH_NOLINK);
+			code[6] = code[7] = code[8] = code[9] = 0xd4200000;
+			for (j = 0; j < ARRAY_SIZE(code); j++) {
+				ret = aarch64_insn_patch_text_nosync(&h->original[j], code[j]);
+				if (ret) {
+					pr_err("idmap trampoline patch %s word %u failed: %d\n",
+					       h->name, j, ret);
+					goto rollback;
+				}
+			}
+		}
+	}
+#endif
 	return 0;
 
 rollback:
@@ -778,6 +814,15 @@ static int install_stopped(void *unused)
 		if (ret)
 			goto rollback;
 	}
+#ifdef DS_USERNS_LIVE
+	if (idmap_hooks_active) {
+		for (i = 0; i < ARRAY_SIZE(idmap_hooks); i++) {
+			ret = write_hook(&idmap_hooks[i], false);
+			if (ret)
+				goto rollback;
+		}
+	}
+#endif
 	WRITE_ONCE(init_pid_ns.ns.ops, &pidns_operations);
 	WRITE_ONCE(ds_ipc_active, true);
 #ifndef DS_USERNS_LIVE
@@ -817,6 +862,13 @@ rollback:
 	for (i = 0; i < ARRAY_SIZE(proc_hooks); i++)
 		if (write_hook(&proc_hooks[i], true))
 			panic("droidspaces_ns: proc hook rollback failed");
+#ifdef DS_USERNS_LIVE
+	if (idmap_hooks_active) {
+		for (i = 0; i < ARRAY_SIZE(idmap_hooks); i++)
+			if (write_hook(&idmap_hooks[i], true))
+				panic("droidspaces_ns: idmap hook rollback failed");
+	}
+#endif
 	return ret;
 }
 
@@ -855,8 +907,42 @@ int ds_hooks_prepare(void)
 		if (ret)
 			return ret;
 	}
+#ifdef DS_USERNS_LIVE
+	idmap_hooks_active = READ_ONCE(ds_userns_idmap_binds);
+	if (idmap_hooks_active) {
+		ret = ds_userns_idmap_binds_prepare();
+		if (ret) {
+			pr_err("cannot resolve alloc_mnt_idmap: %d\n", ret);
+			idmap_hooks_active = false;
+			return ret;
+		}
+		for (i = 0; i < ARRAY_SIZE(idmap_hooks); i++) {
+			ret = prepare_hook(&idmap_hooks[i]);
+			if (ret) {
+				pr_err("cannot prepare idmap hook %s: %d\n",
+				       idmap_hooks[i].name, ret);
+				idmap_hooks_active = false;
+				return ret;
+			}
+			if (IS_ENABLED(CONFIG_CFI) &&
+			    !matching_cfi(idmap_hooks[i].address,
+					  idmap_hooks[i].replacement)) {
+				pr_err("CFI type mismatch for idmap hook %s\n",
+				       idmap_hooks[i].name);
+				idmap_hooks_active = false;
+				return -EPROTOTYPE;
+			}
+		}
+		pr_info("idmap_binds opt-in armed: %zu hooks prepared (prologue+kCFI verified)\n",
+			ARRAY_SIZE(idmap_hooks));
+	}
+#endif
 	pr_info("entry preflight passed: %zu functions; no patches written\n",
-		ARRAY_SIZE(hooks) + ARRAY_SIZE(proc_hooks));
+		ARRAY_SIZE(hooks) + ARRAY_SIZE(proc_hooks)
+#ifdef DS_USERNS_LIVE
+		+ (idmap_hooks_active ? ARRAY_SIZE(idmap_hooks) : 0)
+#endif
+	);
 	hooks_prepared = true;
 	return 0;
 }

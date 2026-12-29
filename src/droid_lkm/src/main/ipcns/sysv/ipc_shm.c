@@ -53,6 +53,7 @@
 #include <linux/uaccess.h>
 
 #include "ipc_util.h"
+#include "ds_ksym.h"
 
 /*
  * SHM_LOCK accounts RLIMIT_MEMLOCK against the caller, and the object it uses
@@ -67,12 +68,12 @@
 #define DROID_LKM_SHM_MLOCK_TYPE	struct ucounts
 #define DROID_LKM_SHM_MLOCK_FIELD	struct ucounts *mlock_ucounts
 #define DROID_LKM_SHM_MLOCK(_shp)	((_shp)->mlock_ucounts)
-#define DROID_LKM_SHM_MLOCK_CUR()	current_ucounts()
+#define DROID_LKM_SHM_MLOCK_CUR()	droid_lkm_current_cred()->ucounts
 #else
 #define DROID_LKM_SHM_MLOCK_TYPE	struct user_struct
 #define DROID_LKM_SHM_MLOCK_FIELD	struct user_struct *mlock_user
 #define DROID_LKM_SHM_MLOCK(_shp)	((_shp)->mlock_user)
-#define DROID_LKM_SHM_MLOCK_CUR()	current_user()
+#define DROID_LKM_SHM_MLOCK_CUR()	droid_lkm_current_cred()->user
 #endif
 
 static inline struct file *droid_lkm_shm_hugetlb_file_setup(const char *name,
@@ -217,7 +218,7 @@ static void do_shm_rmid(struct ipc_namespace *ns, struct kern_ipc_perm *ipcp)
 
 void shm_init(void)
 {
-	ipc_init_proc_interface("sysvipc/shm",
+	ipc_init_proc_interface("shm",
 #if BITS_PER_LONG <= 32
 				"       key      shmid perms       size  cpid  lpid nattch   uid   gid  cuid  cgid      atime      dtime      ctime        rss       swap\n",
 #else
@@ -503,19 +504,23 @@ void droid_lkm_shm_destroy_orphaned(struct ipc_namespace *ns)
 /* Locking assumes this will only be called with task == current */
 void droid_lkm_exit_shm_impl(struct task_struct *task)
 {
+	struct list_head *clist = droid_lkm_task_shm_clist_peek(task);
+
+	if (!clist)
+		return;
+
 	for (;;) {
 		struct shmid_kernel *shp;
 		struct ipc_namespace *ns;
 
 		task_lock(task);
 
-		if (list_empty(droid_lkm_task_shm_clist(task))) {
+		if (list_empty(clist)) {
 			task_unlock(task);
 			break;
 		}
 
-		shp = list_first_entry(droid_lkm_task_shm_clist(task), struct shmid_kernel,
-				shm_clist);
+		shp = list_first_entry(clist, struct shmid_kernel, shm_clist);
 
 		/*
 		 * 1) Get pointer to the ipc namespace. It is worth to say
@@ -539,7 +544,7 @@ void droid_lkm_exit_shm_impl(struct task_struct *task)
 		 *    The refcount could be already 0. If it is 0, then
 		 *    the shm objects will be free by free_ipc_work().
 		 */
-		ns = get_ipc_ns_not_zero(ns);
+		ns = droid_lkm_ipcns_get_not_zero(ns);
 		if (!ns) {
 unlink_continue:
 			list_del_init(&shp->shm_clist);
@@ -592,7 +597,7 @@ unlink_continue:
 		}
 
 		up_write(&shm_ids(ns).rwsem);
-		put_ipc_ns(ns); /* paired with get_ipc_ns_not_zero */
+		droid_lkm_ipcns_put(ns);
 	}
 }
 
@@ -680,7 +685,7 @@ static int shm_release(struct inode *ino, struct file *file)
 {
 	struct shm_file_data *sfd = shm_file_data(file);
 
-	put_ipc_ns(sfd->ns);
+	droid_lkm_ipcns_put(sfd->ns);
 	fput(sfd->file);
 	shm_file_data(file) = NULL;
 	kfree(sfd);
@@ -767,6 +772,7 @@ static int newseg(struct ipc_namespace *ns, struct ipc_params *params)
 	struct shmid_kernel *shp;
 	size_t numpages = (size + PAGE_SIZE - 1) >> PAGE_SHIFT;
 	struct file *file;
+	struct list_head *clist;
 	char name[13];
 	vm_flags_t acctflag = 0;
 
@@ -837,6 +843,14 @@ static int newseg(struct ipc_namespace *ns, struct ipc_params *params)
 	shp->shm_file = file;
 	shp->shm_creator = current;
 
+	/* no_id can run before ipc_addid() initializes the refcount. */
+	refcount_set(&shp->shm_perm.refcount, 1);
+	clist = droid_lkm_task_shm_clist(current);
+	if (!clist) {
+		error = -ENOMEM;
+		goto no_id;
+	}
+
 	/* ipc_addid() locks shp upon success. */
 	error = ipc_addid(&shm_ids(ns), &shp->shm_perm, droid_lkm_shm_ctlmni(ns));
 	if (error < 0)
@@ -845,7 +859,7 @@ static int newseg(struct ipc_namespace *ns, struct ipc_params *params)
 	shp->ns = ns;
 
 	task_lock(current);
-	list_add(&shp->shm_clist, droid_lkm_task_shm_clist(current));
+	list_add(&shp->shm_clist, clist);
 	task_unlock(current);
 
 	/*
@@ -1250,7 +1264,7 @@ static int shmctl_do_lock(struct ipc_namespace *ns, int shmid, int cmd)
 	}
 
 	if (!ns_capable(droid_lkm_ipcns_user_ns(ns), CAP_IPC_LOCK)) {
-		kuid_t euid = current_euid();
+		kuid_t euid = droid_lkm_current_cred()->euid;
 
 		if (!uid_eq(euid, shp->shm_perm.uid) &&
 		    !uid_eq(euid, shp->shm_perm.cuid)) {
@@ -1696,7 +1710,7 @@ long droid_lkm_do_shmat(int shmid, char __user *shmaddr, int shmflg,
 	}
 
 	sfd->id = shp->shm_perm.id;
-	sfd->ns = get_ipc_ns(ns);
+	sfd->ns = droid_lkm_ipcns_get(ns);
 	sfd->file = base;
 	sfd->vm_ops = NULL;
 	file->private_data = sfd;
@@ -1705,7 +1719,7 @@ long droid_lkm_do_shmat(int shmid, char __user *shmaddr, int shmflg,
 	if (err)
 		goto out_fput;
 
-	if (mmap_write_lock_killable(droid_lkm_task_mm(current))) {
+	if (droid_lkm_mmap_write_lock_killable(droid_lkm_task_mm(current))) {
 		err = -EINTR;
 		goto out_fput;
 	}
@@ -1715,8 +1729,8 @@ long droid_lkm_do_shmat(int shmid, char __user *shmaddr, int shmflg,
 		if (addr + size < addr)
 			goto invalid;
 
-		if (find_vma_intersection(droid_lkm_task_mm(current),
-					     addr, addr + size))
+		if (droid_lkm_find_vma_intersection(droid_lkm_task_mm(current),
+						   addr, addr + size))
 			goto invalid;
 	}
 
@@ -1726,7 +1740,7 @@ long droid_lkm_do_shmat(int shmid, char __user *shmaddr, int shmflg,
 	if (IS_ERR_VALUE(addr))
 		err = (long)addr;
 invalid:
-	mmap_write_unlock(droid_lkm_task_mm(current));
+	droid_lkm_mmap_write_unlock(droid_lkm_task_mm(current));
 	if (populate)
 		mm_populate(addr, populate);
 
@@ -1800,7 +1814,7 @@ long ksys_shmdt(char __user *shmaddr)
 	if (addr & ~PAGE_MASK)
 		return retval;
 
-	if (mmap_write_lock_killable(mm))
+	if (droid_lkm_mmap_write_lock_killable(mm))
 		return -EINTR;
 
 	/*
@@ -1826,7 +1840,8 @@ long ksys_shmdt(char __user *shmaddr)
 	 */
 
 #ifdef CONFIG_MMU
-	for (vma = find_vma(mm, addr); vma; vma = find_vma(mm, vma->vm_end)) {
+	for (vma = droid_lkm_find_vma(mm, addr); vma;
+	     vma = droid_lkm_find_vma(mm, vma->vm_end)) {
 		/*
 		 * Check if the starting address would match, i.e. it's
 		 * a fragment created by mprotect() and/or munmap(), or it
@@ -1834,6 +1849,7 @@ long ksys_shmdt(char __user *shmaddr)
 		 */
 		if ((vma->vm_ops == &shm_vm_ops) &&
 			(vma->vm_start - addr)/PAGE_SIZE == vma->vm_pgoff) {
+			unsigned long vend = vma->vm_end;
 
 			/*
 			 * Record the file of the shm segment being
@@ -1843,8 +1859,7 @@ long ksys_shmdt(char __user *shmaddr)
 			 */
 			file = vma->vm_file;
 			size = i_size_read(file_inode(vma->vm_file));
-			droid_lkm_munmap_locked(mm, vma->vm_start, vma->vm_end,
-						NULL);
+			droid_lkm_munmap_locked(mm, vma->vm_start, vend, NULL);
 			/*
 			 * We discovered the size of the shm segment, so
 			 * break out of here and fall through to the next
@@ -1852,7 +1867,7 @@ long ksys_shmdt(char __user *shmaddr)
 			 * searching for matching vma's.
 			 */
 			retval = 0;
-			vma = find_vma(mm, vma->vm_end);
+			vma = droid_lkm_find_vma(mm, vend);
 			break;
 		}
 	}
@@ -1873,7 +1888,7 @@ long ksys_shmdt(char __user *shmaddr)
 			droid_lkm_munmap_locked(mm, vma->vm_start, vend, NULL);
 		}
 
-		vma = find_vma(mm, vend);
+		vma = droid_lkm_find_vma(mm, vend);
 	}
 
 #else	/* CONFIG_MMU */
@@ -1888,7 +1903,7 @@ long ksys_shmdt(char __user *shmaddr)
 
 #endif
 
-	mmap_write_unlock(mm);
+	droid_lkm_mmap_write_unlock(mm);
 	return retval;
 }
 

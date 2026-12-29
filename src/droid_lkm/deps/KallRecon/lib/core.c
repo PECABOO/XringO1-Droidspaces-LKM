@@ -15,6 +15,7 @@
 #include "discover.h"
 #include "fastboot.h"
 #include "hint.h"
+#include "symbol.h"
 
 unsigned long sprint_addr;
 unsigned long kernel_base;
@@ -43,15 +44,30 @@ static int ks_done;
 
 static int ks_layout_ready(void)
 {
-	return kloffs_addr && klnames_addr && klnum_val;
+	return kloffs_addr && klnames_addr && klnum_val &&
+	       klindex_addr && kltable_addr;
+}
+
+static void ks_clear_layout(void)
+{
+	kloffs_addr = 0;
+	klnum_val = 0;
+	klnames_addr = 0;
 }
 
 static int ks_discover_once(void)
 {
-	if (!kr_discover_layout())
+	kr_hint_latch();
+	if (!kr_discover_layout()) {
+		ks_clear_layout();
 		return 0;
-	if (!ks_layout_ready())
+	}
+	if (!ks_layout_ready()) {
 		kr_fail_set(KALLRECON_NO_LAYOUT);
+		ks_clear_layout();
+		return 0;
+	}
+	kr_token_cache_prime();
 	return 1;
 }
 
@@ -60,27 +76,28 @@ static void ks_resolve_klp(void)
 	unsigned long addr = 0;
 
 #ifdef KALLRECON_FAST_BOOT
-	/* only linear (no seqs) kernels need the walk, the seqs
-	 * lookup is a fast binary search, KALLRECON_FAST_BOOT_ALL
-	 * skips the seqs check */
+	/* only linear kernels need the walk KALLRECON_FAST_BOOT_ALL skips check */
 	if (KALLRECON_FAST_BOOT_ALL || !klseqs_addr) {
 		addr = fast_find_klp();
 		ks_dbg("[kallrecon] fast boot: %s\n", addr ? "hit" : "miss");
 	}
 #endif
-	if (!addr)
+	if (!addr) {
 		addr = kallsyms_name_to_addr("kallsyms_lookup_name");
-	if (addr)
+	}
+	if (addr) {
 		kallrecon_klp = (unsigned long (*)(const char *))addr;
+	}
 
 #ifdef KALLRECON_MODULE_LOOKUP
 	if (!kallrecon_module_klp) {
 		unsigned long maddr =
 			kallsyms_name_to_addr("module_kallsyms_lookup_name");
 
-		if (maddr)
+		if (maddr) {
 			kallrecon_module_klp =
 				(unsigned long (*)(const char *))maddr;
+		}
 	}
 #endif
 }
@@ -89,11 +106,13 @@ void find_kallsyms_base(void)
 {
 	mutex_lock(&ks_lock);
 	if (!ks_done) {
+		mutex_lock(&ks_linear_lock);
+		kr_token_cache_reset();
 		kr_discover_reset();
-		if (ks_discover_once()) {
-			ks_done = 1;
-			if (ks_layout_ready())
-				ks_resolve_klp();
+		ks_done = ks_discover_once();
+		mutex_unlock(&ks_linear_lock);
+		if (ks_done) {
+			ks_resolve_klp();
 		}
 	}
 	mutex_unlock(&ks_lock);
@@ -105,15 +124,19 @@ int kallrecon_retry(void)
 
 	mutex_lock(&ks_lock);
 	if (!ks_layout_ready()) {
+		mutex_lock(&ks_linear_lock);
+		kr_token_cache_reset();
 		kr_discover_reset();
-		if (!ks_discover_once()) {
+		ks_done = ks_discover_once();
+		mutex_unlock(&ks_linear_lock);
+		if (!ks_done) {
 			mutex_unlock(&ks_lock);
 			return 0;
 		}
-		ks_done = 1;
 	}
-	if (ks_layout_ready() && !kallrecon_klp)
+	if (ks_layout_ready() && !kallrecon_klp) {
 		ks_resolve_klp();
+	}
 	ready = kallrecon_klp != NULL;
 	mutex_unlock(&ks_lock);
 	return ready;

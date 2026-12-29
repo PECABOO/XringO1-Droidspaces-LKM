@@ -28,6 +28,39 @@ extern unsigned long super_cache_count(struct shrinker *, struct shrink_control 
 static char *sb_writers_name[SB_FREEZE_LEVELS] = {
 	"sb_writers", "sb_pagefaults", "sb_internal",
 };
+#ifdef CONFIG_LOCKDEP
+/* Reuse the vmlinux .rodata lockdep class name pointers captured from
+ * native superblocks so look_up_lock_class() sees pointer-identical names
+ * for shared file_system_type keys (e.g. mqueue_fs_type).  Compiled out
+ * completely on non-lockdep GKI 6.18.21 builds. */
+static const char *ds_sb_umount_lock_name;
+static const char *ds_sb_rename_lock_name;
+
+static void ds_capture_sb_lock_names(void)
+{
+	struct super_block *sb;
+
+	if (likely(READ_ONCE(ds_sb_umount_lock_name) &&
+		   READ_ONCE(ds_sb_rename_lock_name)))
+		return;
+	spin_lock(&sb_lock);
+	list_for_each_entry(sb, &super_blocks, s_list) {
+		const char *u = sb->s_umount.dep_map.name;
+		const char *r = sb->s_vfs_rename_mutex.dep_map.name;
+
+		if (u && !strcmp(u, "&type->s_umount_key") &&
+		    !READ_ONCE(ds_sb_umount_lock_name))
+			WRITE_ONCE(ds_sb_umount_lock_name, u);
+		if (r && !strcmp(r, "&type->s_vfs_rename_key") &&
+		    !READ_ONCE(ds_sb_rename_lock_name))
+			WRITE_ONCE(ds_sb_rename_lock_name, r);
+		if (READ_ONCE(ds_sb_umount_lock_name) &&
+		    READ_ONCE(ds_sb_rename_lock_name))
+			break;
+	}
+	spin_unlock(&sb_lock);
+}
+#endif
 static inline void super_unlock(struct super_block *sb, bool excl)
 {
 	if (excl)
@@ -81,7 +114,13 @@ struct super_block *alloc_super(struct file_system_type *type, int flags,
 #endif
 	s->s_user_ns = get_user_ns(user_ns);
 	init_rwsem(&s->s_umount);
+#ifdef CONFIG_LOCKDEP
+	ds_capture_sb_lock_names();
+	lockdep_set_class_and_name(&s->s_umount, &type->s_umount_key,
+				   READ_ONCE(ds_sb_umount_lock_name) ?: "&type->s_umount_key");
+#else
 	lockdep_set_class(&s->s_umount, &type->s_umount_key);
+#endif
 	/*
 	 * sget() can have s_umount recursion.
 	 *
@@ -123,7 +162,12 @@ struct super_block *alloc_super(struct file_system_type *type, int flags,
 	s->s_count = 1;
 	atomic_set(&s->s_active, 1);
 	mutex_init(&s->s_vfs_rename_mutex);
+#ifdef CONFIG_LOCKDEP
+	lockdep_set_class_and_name(&s->s_vfs_rename_mutex, &type->s_vfs_rename_key,
+				   READ_ONCE(ds_sb_rename_lock_name) ?: "&type->s_vfs_rename_key");
+#else
 	lockdep_set_class(&s->s_vfs_rename_mutex, &type->s_vfs_rename_key);
+#endif
 	init_rwsem(&s->s_dquot.dqio_sem);
 	s->s_maxbytes = MAX_NON_LFS;
 	s->s_op = &default_op;

@@ -14,6 +14,7 @@
 #include <linux/mutex.h>
 #include <linux/printk.h>
 #include <linux/slab.h>
+#include <linux/spinlock.h>
 #include <linux/stop_machine.h>
 #include <linux/string.h>
 #include <linux/vmalloc.h>
@@ -37,7 +38,6 @@
  * one, which nothing holds after early_ioremap_reset
  */
 #define HK_FIXMAP_SLOT_BASE FIX_BTMAP_END
-#define HK_FIXMAP_SLOT_MAX 8
 
 typedef void (*clean_inval_fn)(unsigned long start, unsigned long end);
 typedef void (*fixmap_fn)(unsigned long idx, phys_addr_t phys, pgprot_t prot);
@@ -52,8 +52,8 @@ typedef int (*insn_patch_fn)(void *addr[], u32 insn[], int count);
  */
 static DEFINE_MUTEX(g_patch_lock);
 /*
- * the path a plain call takes, set once by hk_init from the configuration of the
- * consumer and never changed afterwards. the library keeps no other state, and
+ * the path a plain call takes, set once by hk_env_init from the configuration of
+ * the consumer and never changed afterwards. the library keeps no other state, and
  * every decision about fallbacks, retries and tests belongs to the caller
  */
 static int (*g_write)(void *dst, const void *src, size_t len);
@@ -63,7 +63,6 @@ typedef struct vm_struct *(*find_vm_area_fn)(const void *addr);
 #define HK_WALK_PUD 2
 #define HK_WALK_P4D 3
 
-static unsigned long *hk_dst_pte(unsigned long addr);
 /*
  * the range the kernel translates arithmetically when it patches: is_image_text is
  * core_kernel_text, which is text and nothing else. rodata and data are not in it
@@ -80,10 +79,10 @@ static bool hk_core_text(unsigned long addr)
 
 	if (!g_stext_read) {
 		fn = hk_resolve("_stext");
-		if (fn && hk_ker_addr_ok(fn))
+		if (fn && hk_addr_valid(fn))
 			g_stext = fn;
 		fn = hk_resolve("_etext");
-		if (fn && hk_ker_addr_ok(fn))
+		if (fn && hk_addr_valid(fn))
 			g_etext = fn;
 		g_stext_read = true;
 	}
@@ -116,6 +115,8 @@ static find_vm_area_fn g_find_vm_area;
 static __nocfi noinline struct vm_struct *call_find_vm_area(const void *addr)
 {
 	if (!g_find_vm_area)
+		g_find_vm_area = (find_vm_area_fn)hk_resolve("find_vm_area");
+	if (!g_find_vm_area)
 		return NULL;
 	return g_find_vm_area(addr);
 }
@@ -138,6 +139,8 @@ static __nocfi noinline int call_nofault_write(void *dst, const void *src,
 static unsigned long (*g_vmalloc_to_pfn_fn)(const void *addr);
 static unsigned long g_kimage_voffset;
 static bool g_kimage_voffset_read;
+static unsigned long g_memstart_addr;
+static bool g_memstart_read;
 
 
 /*
@@ -164,17 +167,97 @@ unsigned long hk_va_to_pa(unsigned long va)
 }
 
 static clean_inval_fn g_clean_inval;
+static bool g_clean_inval_has_icache;
 static fixmap_fn g_set_fixmap;
 static insn_write_fn g_insn_write;
 static insn_patch_fn g_insn_patch;
+static raw_spinlock_t *g_kern_patch_lock;
+static struct mm_struct *g_init_mm;
 static unsigned long g_image_start;
 static unsigned long g_image_end;
 static bool g_image_read;
+
+static struct mm_struct *hk_init_mm_ptr(void)
+{
+	unsigned long fn;
+
+	if (g_init_mm)
+		return g_init_mm;
+	fn = hk_resolve("init_mm");
+	if (fn && hk_ker_addr_ok(fn))
+		g_init_mm = (struct mm_struct *)fn;
+	return g_init_mm;
+}
+
+static raw_spinlock_t *hk_patch_lock_ptr(void)
+{
+	unsigned long fn;
+
+	if (g_kern_patch_lock)
+		return g_kern_patch_lock;
+	fn = hk_resolve("patch_lock");
+	if (fn && hk_ker_addr_ok(fn) && !hk_core_text(fn))
+		g_kern_patch_lock = (raw_spinlock_t *)fn;
+	return g_kern_patch_lock;
+}
+
+static void hk_store_bytes(void *dst, const void *src, size_t len)
+{
+	if (len == 4 && IS_ALIGNED((unsigned long)dst, 4)) {
+		u32 v;
+
+		memcpy(&v, src, sizeof(v));
+		WRITE_ONCE(*(u32 *)dst, v);
+	} else if (len == 8 && IS_ALIGNED((unsigned long)dst, 8)) {
+		u64 v;
+
+		memcpy(&v, src, sizeof(v));
+		WRITE_ONCE(*(u64 *)dst, v);
+	} else {
+		memcpy(dst, src, len);
+	}
+	dsb(ish);
+}
+
+static void hk_clean_inval_ready(void)
+{
+	unsigned long fn;
+	bool has_icache;
+
+	if (g_clean_inval) {
+		return;
+	}
+	fn = hk_resolve("caches_clean_inval_pou");
+	if (!fn) {
+		fn = hk_resolve("__flush_icache_range");
+	}
+	has_icache = !!fn;
+	if (!fn) {
+		fn = hk_resolve("dcache_clean_inval_poc");
+	}
+	if (fn) {
+		g_clean_inval_has_icache = has_icache;
+		g_clean_inval = (clean_inval_fn)fn;
+	}
+}
 
 void hk_patch_init(void)
 {
 	unsigned long fn;
 	int missing = 0;
+
+	g_stext_read = false;
+	g_image_read = false;
+	g_kimage_voffset_read = false;
+	g_memstart_read = false;
+	g_stext = 0;
+	g_etext = 0;
+	g_image_start = 0;
+	g_image_end = 0;
+	g_kimage_voffset = 0;
+	g_memstart_addr = 0;
+	g_clean_inval = NULL;
+	g_clean_inval_has_icache = false;
 
 	fn = hk_resolve("__set_fixmap");
 	if (fn && hk_ker_addr_ok(fn))
@@ -182,14 +265,8 @@ void hk_patch_init(void)
 	else
 		missing++;
 
-	fn = hk_resolve("caches_clean_inval_pou");
-	if (!fn)
-		fn = hk_resolve("dcache_clean_inval_poc");
-	if (!fn)
-		fn = hk_resolve("__flush_icache_range");
-	if (fn && hk_ker_addr_ok(fn))
-		g_clean_inval = (clean_inval_fn)fn;
-	else
+	hk_clean_inval_ready();
+	if (!g_clean_inval)
 		missing++;
 
 	fn = hk_resolve("aarch64_insn_write");
@@ -215,26 +292,24 @@ void hk_patch_init(void)
 	 * vmalloc_to_page is asked directly for the block mapped ones
 	 */
 	fn = hk_resolve("copy_to_kernel_nofault");
-	if (fn && hk_ker_addr_ok(fn))
+	if (fn && hk_addr_valid(fn))
 		g_nofault_write = (nofault_write_fn)fn;
 
-	pr_info("[lkmhook] patch symbols ready, %d optional missing\n", missing);
+	g_find_vm_area = (find_vm_area_fn)hk_resolve("find_vm_area");
+	hk_patch_lock_ptr();
+	hk_init_mm_ptr();
+
+	hk_log(HK_LOG_INFO, "patch symbols ready, %d optional missing\n",
+	       missing);
 }
 
-/*
- * the index is an enum constant plus 0 to 7, so it folds at compile time and the
- * bound is checked then too: an index over FIX_BTMAP_BEGIN belongs to the page
- * table fixmaps at the end of the enum, which are live, and the check refuses it
- * before __set_fixmap, whose own guard is a BUG_ON. the dst warning in the write
- * path is the runtime half of the same answer, it probes the address the slot
- * actually resolved to
- */
 static int hk_patch_slot_index(int *out)
 {
 	unsigned long idx = HK_FIXMAP_SLOT_BASE;
 	if (idx > FIX_BTMAP_BEGIN) {
-		pr_warn("[lkmhook] fixmap base 0x%lx lands outside the early ioremap window\n",
-			idx);
+		hk_log(HK_LOG_WARN,
+		       "fixmap base 0x%lx lands outside the early ioremap window\n",
+		       idx);
 		return -EINVAL;
 	}
 	*out = (int)idx;
@@ -244,36 +319,20 @@ static int hk_patch_slot_index(int *out)
 static __nocfi noinline int call_clean_inval(unsigned long start,
 					     unsigned long end)
 {
-	unsigned long fn;
-
-	if (!g_clean_inval) {
-		fn = hk_resolve("caches_clean_inval_pou");
-		if (!fn)
-			fn = hk_resolve("dcache_clean_inval_poc");
-		if (!fn)
-			fn = hk_resolve("__flush_icache_range");
-		if (!fn) {
-			pr_warn("[lkmhook] no cache clean fn, the write is refused\n");
-			return -ENOENT;
-		}
-		g_clean_inval = (clean_inval_fn)fn;
+	if (g_clean_inval) {
+		g_clean_inval(start, end);
 	}
-	g_clean_inval(start, end);
+	if (!g_clean_inval || !g_clean_inval_has_icache) {
+		hk_flush_icache_range(start, end);
+	}
 	return 0;
 }
 
 static __nocfi noinline int call_set_fixmap(unsigned long idx,
 					    phys_addr_t phys, pgprot_t prot)
 {
-	if (!g_set_fixmap) {
-		unsigned long fn = hk_resolve("__set_fixmap");
-
-		if (!fn) {
-			pr_warn("[lkmhook] __set_fixmap not found, the write is refused\n");
-			return -ENOENT;
-		}
-		g_set_fixmap = (fixmap_fn)fn;
-	}
+	if (!g_set_fixmap)
+		return -ENOENT;
 	g_set_fixmap(idx, phys, prot);
 	return 0;
 }
@@ -290,39 +349,6 @@ static __nocfi noinline int call_set_fixmap(unsigned long idx,
  * whatever paging levels the running kernel was built with. a block mapping at
  * any level means there is no pte to read and the gate refuses
  */
-static unsigned long *hk_dst_pte(unsigned long addr)
-{
-	struct mm_struct *mm;
-	pgd_t *pgd;
-	p4d_t *p4d;
-	pud_t *pud;
-	pmd_t *pmd;
-
-	mm = (struct mm_struct *)hk_resolve("init_mm");
-	if (!mm || !hk_ker_addr_ok((unsigned long)mm))
-		return NULL;
-	pgd = pgd_offset(mm, addr);
-	if (pgd_none(*pgd) || pgd_bad(*pgd))
-		return NULL;
-	p4d = p4d_offset(pgd, addr);
-	if (p4d_none(*p4d) || p4d_bad(*p4d))
-		return NULL;
-	pud = pud_offset(p4d, addr);
-	if (pud_none(*pud) || pud_bad(*pud))
-		return NULL;
-	pmd = pmd_offset(pud, addr);
-	if (pmd_none(*pmd) || pmd_bad(*pmd))
-		return NULL;
-	return (unsigned long *)pte_offset_kernel(pmd, addr);
-}
-
-/*
- * the library's own translation. every level is asked for none, bad and leaf in
- * that order, because on arm64 a block descriptor fails the table test, so the
- * leaf question has to be asked first. the kernel's own vmalloc_to_page only
- * learned that in 5.13, and its 5.10 form warns and returns NULL for a block,
- * which is a wrong frame rather than an error
- */
 static int hk_walk_pa(unsigned long addr, unsigned long *out,
 		     unsigned long *desc, int *level)
 {
@@ -336,15 +362,15 @@ static int hk_walk_pa(unsigned long addr, unsigned long *out,
 	/* a non kernel address has no entry in init_mm, walk nothing */
 	if (!hk_ker_addr_ok(addr))
 		return -EINVAL;
-	mm = (struct mm_struct *)hk_resolve("init_mm");
-	if (!mm || !hk_ker_addr_ok((unsigned long)mm))
+	mm = hk_init_mm_ptr();
+	if (!mm)
 		return -ENOENT;
 
 	pgd = pgd_offset(mm, addr);
 	if (pgd_none(*pgd) || pgd_bad(*pgd))
 		return -ENOENT;
 	p4d = p4d_offset(pgd, addr);
-	if (p4d_none(*p4d) || p4d_bad(*p4d))
+	if (p4d_none(*p4d))
 		return -ENOENT;
 #ifdef p4d_leaf
 	if (p4d_leaf(*p4d)) {
@@ -356,10 +382,11 @@ static int hk_walk_pa(unsigned long addr, unsigned long *out,
 		return 0;
 	}
 #endif
-	pud = pud_offset(p4d, addr);
-	if (pud_none(*pud) || pud_bad(*pud))
+	if (p4d_bad(*p4d))
 		return -ENOENT;
-#ifdef pud_leaf
+	pud = pud_offset(p4d, addr);
+	if (pud_none(*pud))
+		return -ENOENT;
 	if (pud_leaf(*pud)) {
 		*out = __pud_to_phys(*pud) + (addr & ~PUD_MASK);
 		if (desc)
@@ -368,11 +395,11 @@ static int hk_walk_pa(unsigned long addr, unsigned long *out,
 			*level = HK_WALK_PUD;
 		return 0;
 	}
-#endif
+	if (pud_bad(*pud))
+		return -ENOENT;
 	pmd = pmd_offset(pud, addr);
 	if (pmd_none(*pmd))
 		return -ENOENT;
-#ifdef pmd_leaf
 	if (pmd_leaf(*pmd)) {
 		*out = __pmd_to_phys(*pmd) + (addr & ~PMD_MASK);
 		if (desc)
@@ -381,7 +408,6 @@ static int hk_walk_pa(unsigned long addr, unsigned long *out,
 			*level = HK_WALK_PMD;
 		return 0;
 	}
-#endif
 	if (pmd_bad(*pmd))
 		return -ENOENT;
 	pte = pte_offset_kernel(pmd, addr);
@@ -412,16 +438,20 @@ unsigned long hk_va_walk_pa(unsigned long va)
 int hk_route_probe(unsigned long addr, struct hk_route *out)
 {
 	unsigned long pa;
+	unsigned long desc;
+	int level;
 
 	if (!out || !addr)
 		return -EINVAL;
 	memset(out, 0, sizeof(*out));
 	out->kind = hk_va_kind(addr);
-	out->level = hk_va_level(addr);
-	out->block_map = out->level > 0;
-	out->writable = hk_va_writable(addr);
-	pa = hk_va_walk_pa(addr);
-	out->maps = pa && hk_va_maps(addr, pa);
+	out->level = -1;
+	if (!hk_walk_pa(addr, &pa, &desc, &level)) {
+		out->level = level;
+		out->block_map = level > 0;
+		out->writable = !(desc & PTE_RDONLY);
+		out->maps = !!pa;
+	}
 	return 0;
 }
 
@@ -432,7 +462,7 @@ bool hk_va_writable(unsigned long va)
 
 	if (hk_walk_pa(va, &pa, &desc, NULL))
 		return false;
-	return pte_write(__pte(desc));
+	return !(desc & PTE_RDONLY);
 }
 
 bool hk_va_maps(unsigned long va, unsigned long pa)
@@ -442,6 +472,23 @@ bool hk_va_maps(unsigned long va, unsigned long pa)
 	if (hk_walk_pa(va, &got, NULL, NULL))
 		return false;
 	return (got & PAGE_MASK) == (pa & PAGE_MASK);
+}
+
+static __nocfi noinline unsigned long
+call_to_pa(unsigned long (*to_pa)(unsigned long va), unsigned long va)
+{
+	return to_pa(va);
+}
+
+bool hk_va_maps_by(unsigned long va, unsigned long pa,
+		   unsigned long (*to_pa)(unsigned long va))
+{
+	unsigned long got;
+
+	if (!to_pa)
+		return hk_va_maps(va, pa);
+	got = call_to_pa(to_pa, va);
+	return got && (got & PAGE_MASK) == (pa & PAGE_MASK);
 }
 
 /*
@@ -468,7 +515,7 @@ static bool hk_kernel_image_addr(unsigned long addr)
 			end = hk_resolve("__bss_stop");
 		g_image_read = true;
 		if (!start || !end || end <= start ||
-		    !hk_ker_addr_ok(start) || !hk_ker_addr_ok(end)) {
+		    !hk_addr_valid(start) || !hk_addr_valid(end)) {
 			pr_warn_once("[lkmhook] _text/_end unavailable, image addresses fall to the vmalloc branch\n");
 			return false;
 		}
@@ -478,45 +525,74 @@ static bool hk_kernel_image_addr(unsigned long addr)
 	return g_image_start && addr >= g_image_start && addr < g_image_end;
 }
 
-static __nocfi noinline int hk_translate(unsigned long addr, unsigned long *out)
+static __nocfi noinline int hk_read_u64_sym(const char *name, bool *cached,
+					    unsigned long *cache,
+					    const char *what)
 {
 	unsigned long fn;
+	unsigned long val;
+
+	if (*cached) {
+		return 0;
+	}
+	fn = hk_resolve(name);
+	if (!fn || !hk_addr_valid(fn)) {
+		hk_log(HK_LOG_WARN, "%s not found, %s cannot be translated\n",
+		       name, what);
+		return -ENOENT;
+	}
+	if (copy_from_kernel_nofault(&val, (void *)fn, sizeof(val))) {
+		hk_log(HK_LOG_WARN, "%s unreadable\n", name);
+		return -EFAULT;
+	}
+	*cache = val;
+	*cached = true;
+	return 0;
+}
+
+static __nocfi noinline int hk_translate_lm(unsigned long addr,
+					    unsigned long *out)
+{
+	int ret;
+
+	ret = hk_read_u64_sym("memstart_addr", &g_memstart_read,
+			      &g_memstart_addr, "linear addresses");
+	if (ret) {
+		return ret;
+	}
+	if (g_memstart_addr & 1) {
+		hk_log(HK_LOG_WARN, "memstart_addr is unaligned\n");
+		return -EINVAL;
+	}
+	*out = ((unsigned long)__tag_reset(addr) - PAGE_OFFSET) +
+	       g_memstart_addr;
+	return 0;
+}
+
+static __nocfi noinline int hk_translate(unsigned long addr, unsigned long *out)
+{
 	unsigned long phys;
 	unsigned long pfn;
-	unsigned long voff;
+	unsigned long fn;
 	bool image;
+	int ret;
 
-	/*
-	 * the order matters. the image range is asked first because it is the one
-	 * test that needs a symbol, and a caller that names an address no path can
-	 * reach gets -EIO with no walk attempted, so a runaway value cannot reach
-	 * vmalloc_to_pfn and come back with a physical address built from whatever
-	 * the pmd entry it read happened to hold
-	 */
 	image = hk_kernel_image_addr(addr);
 	if (!image && !__is_lm_address(addr) && !is_vmalloc_addr((void *)addr)) {
-		pr_warn("[lkmhook] 0x%lx is not a kernel address this build can reach\n",
-			addr);
+		hk_log(HK_LOG_WARN,
+		       "0x%lx is not a kernel address this build can reach\n",
+		       addr);
 		return -EIO;
 	}
 
 	if (image) {
-		if (!g_kimage_voffset_read) {
-			fn = hk_resolve("kimage_voffset");
-			if (!fn || !hk_ker_addr_ok(fn)) {
-				pr_warn("[lkmhook] kimage_voffset not found, image addresses cannot be translated\n");
-				return -ENOENT;
-			}
-			if (copy_from_kernel_nofault(&voff, (void *)fn,
-						     sizeof(voff))) {
-				pr_warn("[lkmhook] kimage_voffset unreadable\n");
-				return -EFAULT;
-			}
-			g_kimage_voffset = voff;
-			g_kimage_voffset_read = true;
+		ret = hk_read_u64_sym("kimage_voffset", &g_kimage_voffset_read,
+				      &g_kimage_voffset, "image addresses");
+		if (ret) {
+			return ret;
 		}
 		if (!g_kimage_voffset) {
-			pr_warn("[lkmhook] kimage_voffset is zero\n");
+			hk_log(HK_LOG_WARN, "kimage_voffset is zero\n");
 			return -EINVAL;
 		}
 		*out = addr - g_kimage_voffset;
@@ -524,31 +600,34 @@ static __nocfi noinline int hk_translate(unsigned long addr, unsigned long *out)
 	}
 
 	if (__is_lm_address(addr)) {
+#ifdef HK_NO_PA
+		return hk_translate_lm(addr, out);
+#else
+		if (hk_env_flags() & HK_ENV_F_LM_DIRECT) {
+			return hk_translate_lm(addr, out);
+		}
 		*out = __pa(addr);
 		return 0;
+#endif
 	}
 
-	if (!g_find_vm_area) {
-		fn = hk_resolve("find_vm_area");
-		if (fn && hk_ker_addr_ok(fn))
-			g_find_vm_area = (find_vm_area_fn)fn;
-	}
-	if (g_find_vm_area && !g_find_vm_area((const void *)addr)) {
-		pr_warn("[lkmhook] 0x%lx is not a registered vmalloc area\n",
-			addr);
+	if (!call_find_vm_area((const void *)addr) && g_find_vm_area) {
+		hk_log(HK_LOG_WARN,
+		       "0x%lx is not a registered vmalloc area\n", addr);
 		return -EIO;
 	}
 	if (!g_vmalloc_to_pfn_fn) {
 		fn = hk_resolve("vmalloc_to_pfn");
-		if (!fn || !hk_ker_addr_ok(fn)) {
-			pr_warn("[lkmhook] vmalloc_to_pfn not found, the write is refused\n");
+		if (!fn || !hk_addr_valid(fn)) {
+			hk_log(HK_LOG_WARN,
+			       "vmalloc_to_pfn not found, the write is refused\n");
 			return -ENOENT;
 		}
 		g_vmalloc_to_pfn_fn = (unsigned long (*)(const void *))fn;
 	}
 	pfn = g_vmalloc_to_pfn_fn((const void *)addr);
 	if (!pfn) {
-		pr_warn("[lkmhook] 0x%lx has no page\n", addr);
+		hk_log(HK_LOG_WARN, "0x%lx has no page\n", addr);
 		return -EFAULT;
 	}
 	phys = (pfn << PAGE_SHIFT) + (addr & ~PAGE_MASK);
@@ -560,12 +639,9 @@ struct hk_patch_job {
 	unsigned long addr;
 	const void *src;
 	size_t len;
-	int flags;
 	int idx;
-	unsigned long caller;
 	unsigned long (*to_pa)(unsigned long va);
 	bool nofault;
-	bool kernel_slot;
 	atomic_t arrived;
 	int ret;
 	/*
@@ -580,10 +656,9 @@ struct hk_patch_job {
  * per physical page and dropped again. the caller holds g_patch_lock, so the
  * slot is not shared and neither is the kernel patch slot
  */
-static int hk_patch_slot_run(unsigned long addr, const void *src, size_t len,
-			     int flags, int idx, unsigned long caller,
-			     unsigned long (*to_pa)(unsigned long va),
-			     bool nofault)
+static __nocfi noinline int
+hk_patch_slot_run(unsigned long addr, const void *src, size_t len, int idx,
+		  unsigned long (*to_pa)(unsigned long va), bool nofault)
 {
 	size_t left = len;
 	int ret = 0;
@@ -592,9 +667,8 @@ static int hk_patch_slot_run(unsigned long addr, const void *src, size_t len,
 		unsigned long phys;
 		unsigned long dst;
 		size_t chunk;
-		bool opened = false;
 
-		phys = to_pa(addr);
+		phys = call_to_pa(to_pa, addr);
 		if (!phys) {
 			ret = -ENOENT;
 			break;
@@ -605,27 +679,17 @@ static int hk_patch_slot_run(unsigned long addr, const void *src, size_t len,
 		if (ret)
 			break;
 		dst = __fix_to_virt(idx) + (phys & ~PAGE_MASK);
-		if (ret) {
-			call_set_fixmap(idx, 0, __pgprot(0));
-			break;
-		}
-		opened = true;
-
-		if (nofault) {
-			ret = (int)call_nofault_write((void *)dst, src, chunk);
-		} else {
-			memcpy((void *)dst, src, chunk);
-			dsb(ish);
-		}
-		if (opened)
-			call_set_fixmap(idx, 0, __pgprot(0));
+		if (nofault)
+			ret = call_nofault_write((void *)dst, src, chunk);
+		else
+			hk_store_bytes((void *)dst, src, chunk);
+		call_set_fixmap(idx, 0, __pgprot(0));
 		if (ret)
 			break;
 
 		ret = call_clean_inval(addr, addr + chunk);
 		if (ret)
 			break;
-		hk_flush_icache(addr);
 
 		src += chunk;
 		addr += chunk;
@@ -649,48 +713,17 @@ static int hk_patch_slot_cb(void *data)
 	if (atomic_inc_return(&job->arrived) != num_online_cpus()) {
 		while (!smp_load_acquire(&job->done))
 			cpu_relax();
+		isb();
 		return 0;
 	}
-	job->ret = hk_patch_slot_run(job->addr, job->src, job->len, job->flags,
-				     job->idx, job->caller, job->to_pa,
-				     job->nofault);
+	job->ret = hk_patch_slot_run(job->addr, job->src, job->len, job->idx,
+				     job->to_pa, job->nofault);
 	smp_store_release(&job->done, 1);
 	return job->ret;
 }
 
-typedef struct module *(*hk_module_address_fn)(unsigned long addr);
-
-/*
- * the module a text or data address belongs to, NULL for anything else. the
- * symbol is resolved at runtime. it is asked before the slot path is entered
- * because a module address has a page table the kernel's own patch primitive
- * already knows how to reach, while the frame the slot path computes is a build
- * constant of this module and does not have to be the one the running kernel
- * mapped its fixmap window with
- */
-static bool hk_is_module_addr(unsigned long addr)
-{
-	static hk_module_address_fn fn;
-	static bool tried;
-
-	if (!tried) {
-		unsigned long sym = hk_resolve("__module_address");
-
-		tried = true;
-		if (sym && hk_ker_addr_ok(sym))
-			fn = (hk_module_address_fn)sym;
-	}
-	return fn && fn(addr) != NULL;
-}
-
-/*
- * the kernel's own patch primitive, stop_machine inside. stop_machine_cpuslocked
- * asserts that cpus_read_lock is held, kprobe and ftrace call it from under
- * theirs, so it is taken here. the symbol is resolved at runtime because it is
- * not exported
- */
-static __nocfi int hk_insn_patch_once(unsigned long addr, const void *src,
-				     size_t len)
+static __nocfi noinline int hk_insn_patch_once(unsigned long addr,
+					       const void *src, size_t len)
 {
 	void *addrs[HK_PATCH_INSNS_MAX];
 	u32 insns[HK_PATCH_INSNS_MAX];
@@ -700,15 +733,14 @@ static __nocfi int hk_insn_patch_once(unsigned long addr, const void *src,
 	int i;
 
 	if ((len & 3) || (addr & 3)) {
-		pr_warn("[lkmhook] insn patch wants a word aligned range\n");
+		hk_log(HK_LOG_WARN, "insn patch wants a word aligned range\n");
 		return -EINVAL;
 	}
 	if (count < 1 || count > HK_PATCH_INSNS_MAX) {
-		pr_warn("[lkmhook] insn patch takes 1 to %d instructions\n",
-			HK_PATCH_INSNS_MAX);
+		hk_log(HK_LOG_WARN, "insn patch takes 1 to %d instructions\n",
+		       HK_PATCH_INSNS_MAX);
 		return -E2BIG;
 	}
-
 
 	for (i = 0; i < count; i++) {
 		addrs[i] = (void *)(addr + i * 4);
@@ -718,7 +750,8 @@ static __nocfi int hk_insn_patch_once(unsigned long addr, const void *src,
 		unsigned long fn = hk_resolve("aarch64_insn_patch_text");
 
 		if (!fn) {
-			pr_warn("[lkmhook] aarch64_insn_patch_text not found\n");
+			hk_log(HK_LOG_WARN,
+			       "aarch64_insn_patch_text not found\n");
 			return -ENOENT;
 		}
 		g_insn_patch = (insn_patch_fn)fn;
@@ -760,8 +793,8 @@ static int hk_insn_patch_run(unsigned long addr, const void *src, size_t len)
  * has to be readable as a vmalloc or image address for the kernel's own
  * translation, so it is checked here before the call
  */
-static __nocfi int hk_insn_write_run(unsigned long addr, const void *src,
-				     size_t len)
+static __nocfi noinline int hk_insn_write_run(unsigned long addr,
+					      const void *src, size_t len)
 {
 	const u32 *in = src;
 	unsigned long start = addr;
@@ -770,7 +803,8 @@ static __nocfi int hk_insn_write_run(unsigned long addr, const void *src,
 	int ret;
 
 	if ((len & 3) || (addr & 3) || ((addr & ~PAGE_MASK) + len) > PAGE_SIZE) {
-		pr_warn("[lkmhook] insn write wants one aligned page of words\n");
+		hk_log(HK_LOG_WARN,
+		       "insn write wants one aligned page of words\n");
 		return -EINVAL;
 	}
 	ret = hk_translate(addr, &phys);
@@ -780,12 +814,11 @@ static __nocfi int hk_insn_write_run(unsigned long addr, const void *src,
 		unsigned long fn = hk_resolve("aarch64_insn_write");
 
 		if (!fn) {
-			pr_warn("[lkmhook] aarch64_insn_write not found\n");
+			hk_log(HK_LOG_WARN, "aarch64_insn_write not found\n");
 			return -ENOENT;
 		}
 		g_insn_write = (insn_write_fn)fn;
 	}
-	cpus_read_lock();
 	while (left) {
 		ret = g_insn_write((void *)addr, *in);
 		if (ret)
@@ -794,14 +827,9 @@ static __nocfi int hk_insn_write_run(unsigned long addr, const void *src,
 		in++;
 		left -= 4;
 	}
-	cpus_read_unlock();
 	if (ret)
 		return ret;
-	ret = call_clean_inval(start, start + len);
-	if (ret)
-		return ret;
-	hk_flush_icache(start);
-	return 0;
+	return call_clean_inval(start, start + len);
 }
 
 /*
@@ -826,22 +854,78 @@ static unsigned long (*hk_write_to_pa(const struct hk_write *w))(unsigned long)
 	return hk_va_walk_pa;
 }
 
+static int hk_slot_syms_ready(bool nofault)
+{
+	unsigned long fn;
+
+	if (!g_set_fixmap) {
+		fn = hk_resolve("__set_fixmap");
+		if (fn)
+			g_set_fixmap = (fixmap_fn)fn;
+	}
+	if (!g_set_fixmap) {
+		hk_log(HK_LOG_WARN,
+		       "__set_fixmap not found, the write is refused\n");
+		return -ENOENT;
+	}
+	hk_clean_inval_ready();
+	if (nofault) {
+		if (!g_nofault_write) {
+			fn = hk_resolve("copy_to_kernel_nofault");
+			if (fn)
+				g_nofault_write = (nofault_write_fn)fn;
+		}
+		if (!g_nofault_write) {
+			hk_log(HK_LOG_WARN,
+			       "copy_to_kernel_nofault not found, the write is refused\n");
+			return -EOPNOTSUPP;
+		}
+	}
+	hk_init_mm_ptr();
+	return 0;
+}
+
+static int hk_poke_syms_ready(const struct hk_write *w)
+{
+	int ret;
+
+	if (!hk_patch_lock_ptr()) {
+		hk_log(HK_LOG_WARN,
+		       "patch_lock not found, FIX_TEXT_POKE0 refused\n");
+		return -ENOENT;
+	}
+	ret = hk_slot_syms_ready(w->nofault);
+	if (ret)
+		return ret;
+	if (hk_write_to_pa(w) == hk_va_walk_pa && !g_init_mm)
+		return -ENOENT;
+	return 0;
+}
+
 /*
  * the kernel's own poke slot, the same one its patcher maps through, so a platform
  * that watches fixmap use sees what it expects. the target's own page is left
- * alone: this is a mapping made here and it is writable whatever the target says
+ * alone: this is a mapping made here and it is writable whatever the target says.
+ * FIX_TEXT_POKE0 is shared with arch/arm64/kernel/patching.c, so every map,
+ * write and unmap sequence takes the kernel's patch_lock with IRQs disabled
  */
-static int hk_poke_run(struct hk_patch_job *job, const struct hk_write *w)
+static __nocfi noinline int hk_poke_run(struct hk_patch_job *job,
+					const struct hk_write *w)
 {
 	unsigned long addr = job->addr;
 	const void *src = job->src;
 	size_t left = job->len;
-	int ret = 0;
+	int ret;
 
 	lockdep_assert_held(&g_patch_lock);
+	ret = hk_poke_syms_ready(w);
+	if (ret)
+		return ret;
+
 	cpus_read_lock();
 	while (left) {
-		unsigned long phys = hk_write_to_pa(w)(addr);
+		unsigned long phys = call_to_pa(hk_write_to_pa(w), addr);
+		unsigned long flags;
 		size_t chunk;
 		void *map;
 
@@ -850,20 +934,21 @@ static int hk_poke_run(struct hk_patch_job *job, const struct hk_write *w)
 			break;
 		}
 		chunk = min(left, PAGE_SIZE - (phys & ~PAGE_MASK));
+		raw_spin_lock_irqsave(g_kern_patch_lock, flags);
 		ret = call_set_fixmap(FIX_TEXT_POKE0, phys & PAGE_MASK,
 				      PAGE_KERNEL);
-		if (ret)
-			break;
-		map = (void *)(__fix_to_virt(FIX_TEXT_POKE0) + (phys & ~PAGE_MASK));
-		if (w->nofault)
-			ret = (int)call_nofault_write(map, src, chunk);
-		else {
-			memcpy(map, src, chunk);
-			dsb(ish);
+		if (!ret) {
+			map = (void *)(__fix_to_virt(FIX_TEXT_POKE0) +
+				       (phys & ~PAGE_MASK));
+			if (w->nofault)
+				ret = call_nofault_write(map, src, chunk);
+			else
+				hk_store_bytes(map, src, chunk);
+			call_set_fixmap(FIX_TEXT_POKE0, 0, __pgprot(0));
 		}
+		raw_spin_unlock_irqrestore(g_kern_patch_lock, flags);
 		if (!ret)
 			ret = call_clean_inval(addr, addr + chunk);
-		call_set_fixmap(FIX_TEXT_POKE0, 0, __pgprot(0));
 		if (ret)
 			break;
 		addr += chunk;
@@ -885,12 +970,13 @@ static pte_t *hk_va_pte(struct mm_struct *mm, unsigned long addr, int *level)
 	p4d_t *p4d;
 	pud_t *pud;
 	pmd_t *pmd;
+	pte_t *ptep;
 
 	pgd = pgd_offset(mm, addr);
 	if (pgd_none(*pgd) || pgd_bad(*pgd))
 		return NULL;
 	p4d = p4d_offset(pgd, addr);
-	if (p4d_none(*p4d) || p4d_bad(*p4d))
+	if (p4d_none(*p4d))
 		return NULL;
 #ifdef p4d_leaf
 	if (p4d_leaf(*p4d)) {
@@ -898,28 +984,29 @@ static pte_t *hk_va_pte(struct mm_struct *mm, unsigned long addr, int *level)
 		return NULL;
 	}
 #endif
-	pud = pud_offset(p4d, addr);
-	if (pud_none(*pud) || pud_bad(*pud))
+	if (p4d_bad(*p4d))
 		return NULL;
-#ifdef pud_leaf
+	pud = pud_offset(p4d, addr);
+	if (pud_none(*pud))
+		return NULL;
 	if (pud_leaf(*pud)) {
 		*level = HK_WALK_PUD;
 		return NULL;
 	}
-#endif
+	if (pud_bad(*pud))
+		return NULL;
 	pmd = pmd_offset(pud, addr);
 	if (pmd_none(*pmd))
 		return NULL;
-#ifdef pmd_leaf
 	if (pmd_leaf(*pmd)) {
 		*level = HK_WALK_PMD;
 		return NULL;
 	}
-#endif
 	if (pmd_bad(*pmd))
 		return NULL;
 	*level = HK_WALK_PTE;
-	return pte_offset_kernel(pmd, addr);
+	ptep = pte_offset_kernel(pmd, addr);
+	return pte_present(*ptep) ? ptep : NULL;
 }
 
 /*
@@ -928,7 +1015,8 @@ static pte_t *hk_va_pte(struct mm_struct *mm, unsigned long addr, int *level)
  * put back by clearing the write bits again. a caller whose kernel needs something
  * else here names its own through the descriptor
  */
-static pte_t hk_pte_make_write(const struct hk_write *w, pte_t pte)
+static __nocfi noinline pte_t hk_pte_make_write(const struct hk_write *w,
+						pte_t pte)
 {
 	pteval_t bits;
 
@@ -946,8 +1034,9 @@ static pte_t hk_pte_make_write(const struct hk_write *w, pte_t pte)
  */
 static void hk_flush_tlb_page(unsigned long addr);
 
-static void hk_flush_va(const struct hk_write *w, struct mm_struct *mm,
-			unsigned long addr)
+static __nocfi noinline void hk_flush_va(const struct hk_write *w,
+					 struct mm_struct *mm,
+					 unsigned long addr)
 {
 	if (w->flush)
 		w->flush(mm, addr);
@@ -967,17 +1056,17 @@ static void hk_flush_tlb_page(unsigned long addr)
  * back, so the dirty and young bits the store sets are kept. a platform that
  * watches fixmap use sees nothing here, which is what this route is for
  */
-static int hk_own_run(void *dst, const void *src, size_t len,
-		      const struct hk_write *w,
-		      int (*fn)(void *ctx, void *addr, size_t len), void *ctx)
+static __nocfi noinline int
+hk_own_run(void *dst, const void *src, size_t len, const struct hk_write *w,
+	   int (*fn)(void *ctx, void *addr, size_t len), void *ctx)
 {
 	struct mm_struct *mm = w->mm;
 	unsigned long addr = (unsigned long)dst;
 	int ret = 0;
 
 	if (!mm) {
-		mm = (struct mm_struct *)hk_resolve("init_mm");
-		if (!mm || !hk_ker_addr_ok((unsigned long)mm))
+		mm = hk_init_mm_ptr();
+		if (!mm)
 			return -ENOENT;
 	}
 
@@ -987,44 +1076,49 @@ static int hk_own_run(void *dst, const void *src, size_t len,
 	 * it. the write bits are the only ones that move, so what the store dirties
 	 * is kept when the entry goes back
 	 */
-	while (len) {
+	do {
 		unsigned long off = addr & ~PAGE_MASK;
 		size_t chunk = min(len, PAGE_SIZE - off);
 		int level = HK_WALK_PTE;
 		pte_t *ptep;
-
-		ptep = w->pte_of ? w->pte_of(mm, addr, &level) :
-				   hk_va_pte(mm, addr, &level);
 		pte_t old;
 		bool was_ro;
 
+		ptep = w->pte_of ? w->pte_of(mm, addr, &level) :
+				   hk_va_pte(mm, addr, &level);
 		if (!ptep) {
 			ret = level == HK_WALK_PTE ? -ENOENT : -EOPNOTSUPP;
 			break;
 		}
 		old = READ_ONCE(*ptep);
-		was_ro = !pte_write(old);
-		WRITE_ONCE(*ptep, hk_pte_make_write(w, pte_mkdirty(old)));
-		hk_flush_va(w, mm, addr);
+		if (!pte_present(old)) {
+			ret = -ENOENT;
+			break;
+		}
+		was_ro = !!(pte_val(old) & PTE_RDONLY);
+		if (was_ro || w->mkwrite || !pte_dirty(old)) {
+			WRITE_ONCE(*ptep, hk_pte_make_write(w, pte_mkdirty(old)));
+			hk_flush_va(w, mm, addr);
+		}
 		if (fn)
 			ret = fn(ctx, (void *)addr, chunk);
 		else if (w->nofault)
 			ret = call_nofault_write((void *)addr, src, chunk);
-		else {
-			memcpy((void *)addr, src, chunk);
-			dsb(ish);
-		}
-		if (was_ro)
+		else
+			hk_store_bytes((void *)addr, src, chunk);
+		if (was_ro) {
 			WRITE_ONCE(*ptep, pte_wrprotect(READ_ONCE(*ptep)));
-		hk_flush_va(w, mm, addr);
-		if (!ret)
+			hk_flush_va(w, mm, addr);
+		}
+		if (!ret && chunk)
 			ret = call_clean_inval(addr, addr + chunk);
 		if (ret)
 			break;
 		addr += chunk;
-		src += chunk;
+		if (src)
+			src += chunk;
 		len -= chunk;
-	}
+	} while (len);
 	return ret;
 }
 
@@ -1100,13 +1194,19 @@ static int hk_slot_write(void *dst, const void *src, size_t len,
 {
 	struct hk_patch_job job;
 	unsigned long addr = (unsigned long)dst;
-	unsigned long caller = (unsigned long)__builtin_return_address(0);
 	int ret;
 
 	if (!dst || !src || !len || (len & 3))
 		return -EINVAL;
 
 	mutex_lock(&g_patch_lock);
+	ret = hk_slot_syms_ready(nofault);
+	if (ret)
+		goto out;
+	if ((!to_pa || to_pa == hk_va_walk_pa) && !g_init_mm) {
+		ret = -ENOENT;
+		goto out;
+	}
 	ret = hk_patch_slot_index(&job.idx);
 	if (ret)
 		goto out;
@@ -1114,8 +1214,6 @@ static int hk_slot_write(void *dst, const void *src, size_t len,
 	job.addr = addr;
 	job.src = src;
 	job.len = len;
-	job.flags = 0;
-	job.caller = caller;
 	job.to_pa = to_pa ? to_pa : hk_va_walk_pa;
 	job.nofault = nofault;
 	atomic_set(&job.arrived, 0);
@@ -1123,15 +1221,16 @@ static int hk_slot_write(void *dst, const void *src, size_t len,
 	job.ret = 0;
 
 	if (len <= 4) {
-		ret = hk_patch_slot_run(addr, src, len, 0, job.idx, caller,
-					job.to_pa, nofault);
+		ret = hk_patch_slot_run(addr, src, len, job.idx, job.to_pa,
+					nofault);
 	} else {
 		struct hk_patch_job saved = job;
 
 		ret = stop_machine(hk_patch_slot_cb, &job, cpu_online_mask);
 		if (ret)
-			pr_warn("[lkmhook] patch 0x%lx+%zu mode fixmap failed %d\n",
-				saved.addr, saved.len, ret);
+			hk_log(HK_LOG_WARN,
+			       "patch 0x%lx+%zu mode fixmap failed %d\n",
+			       saved.addr, saved.len, ret);
 	}
 out:
 	mutex_unlock(&g_patch_lock);
@@ -1186,20 +1285,22 @@ bool hk_patch_kernel_primitive_ok(unsigned long addr)
  */
 int hk_va_kind(unsigned long va)
 {
-	unsigned long phys = 0;
-
-	if (hk_core_text(va))
+	if (hk_core_text(va)) {
 		return HK_VA_IMAGE_TEXT;
-	if (hk_kernel_image_addr(va))
+	}
+	if (hk_kernel_image_addr(va)) {
 		return HK_VA_IMAGE_DATA;
-	if (!va)
+	}
+	if (!va) {
 		return HK_VA_USER;
-	if (call_find_vm_area((const void *)va))
+	}
+	if (call_find_vm_area((const void *)va) ||
+	    (!g_find_vm_area && is_vmalloc_addr((const void *)va))) {
 		return HK_VA_VMALLOC;
-	if (hk_walk_pa(va, &phys, NULL, NULL) == 0)
-		return HK_VA_LINEAR;
-	if (va < TASK_SIZE)
+	}
+	if (va < TASK_SIZE) {
 		return HK_VA_USER;
+	}
 	return HK_VA_LINEAR;
 }
 
@@ -1216,11 +1317,12 @@ int hk_va_level(unsigned long va)
 int hk_write_kernel(void *dst, const void *src, size_t len)
 {
 	unsigned long addr = (unsigned long)dst;
+	int ret;
 
-	if (!dst || !src || !len || (len & 3))
+	if (!dst || !src || !len || (len & 3) || (addr & 3))
 		return -EINVAL;
 	/* a store outside the kernel mapping has no page to land on */
-	if (!hk_ker_addr_ok(addr))
+	if (!hk_addr_valid(addr))
 		return -EIO;
 	/*
 	 * the kernel sends everything that is not its own text to vmalloc_to_page,
@@ -1229,9 +1331,13 @@ int hk_write_kernel(void *dst, const void *src, size_t len)
 	 * go through the library's own walk instead, so no caller has to know and
 	 * nothing warns
 	 */
-	if (!hk_patch_kernel_primitive_ok(addr))
+	if (!hk_patch_kernel_primitive_ok(addr)) {
 		return hk_write_fixmap(dst, src, len);
-	return hk_insn_patch_run(addr, src, len);
+	}
+	mutex_lock(&g_patch_lock);
+	ret = hk_insn_patch_run(addr, src, len);
+	mutex_unlock(&g_patch_lock);
+	return ret;
 }
 
 int hk_write_one(void *dst, u32 insn)
@@ -1247,22 +1353,23 @@ int hk_write_one(void *dst, u32 insn)
  */
 int hk_write_direct(void *dst, const void *src, size_t len)
 {
-	if (!dst || !src || !len)
+	if (!dst || !src || !len) {
 		return -EINVAL;
-	memcpy(dst, (const void *)src, len);
-	dsb(ish);
+	}
+	hk_store_bytes(dst, src, len);
 	return call_clean_inval((unsigned long)dst, (unsigned long)dst + len);
 }
 
-int hk_write_text(void *dst, const void *src, size_t len)
+__nocfi noinline int hk_write_text(void *dst, const void *src, size_t len)
 {
-	if (g_write)
+	if (g_write) {
 		return g_write(dst, src, len);
+	}
 	return hk_write_kernel(dst, src, len);
 }
 
 /*
- * called once by hk_init, in process context, with the write path the consumer
+ * called once by hk_env_init, in process context, with the write path the consumer
  * configured. the library only records it
  */
 void hk_patch_set_write(int (*write)(void *dst, const void *src, size_t len))
@@ -1272,6 +1379,20 @@ void hk_patch_set_write(int (*write)(void *dst, const void *src, size_t len))
 
 int hk_patch_write(void *dst, unsigned long val)
 {
+	return hk_patch_write_by(dst, val, NULL);
+}
+
+int hk_patch_write_by(void *dst, unsigned long val, const struct hk_write *w)
+{
+	if (!dst || ((unsigned long)dst & (sizeof(val) - 1))) {
+		return -EINVAL;
+	}
+	if (!hk_addr_valid((unsigned long)dst)) {
+		return -EIO;
+	}
+	if (w) {
+		return hk_write_run(dst, &val, sizeof(val), w);
+	}
 	return hk_write_text(dst, &val, sizeof(val));
 }
 
@@ -1282,6 +1403,13 @@ void hk_patch_set_init(struct hk_patch_set *set)
 	INIT_LIST_HEAD(&set->hooks);
 	INIT_LIST_HEAD(&set->list);
 	set->count = 0;
+	set->write = NULL;
+}
+
+void hk_patch_set_writer(struct hk_patch_set *set, const struct hk_write *w)
+{
+	if (set)
+		set->write = w;
 }
 
 unsigned int hk_patch_set_count(const struct hk_patch_set *set)
@@ -1303,19 +1431,21 @@ int hk_patch_prepare(struct hk_patch_set *set, struct hk_patch_hook *hook)
 		return -EINVAL;
 	if (hook->prepared || hook->active)
 		return -EALREADY;
-	if (hook->len > sizeof(hook->orig) || (hook->len & 3))
+	if (hook->len > sizeof(hook->orig) || (hook->len & 3) ||
+	    ((unsigned long)hook->dst & 3))
 		return -EINVAL;
 
 	ret = hk_translate((unsigned long)hook->dst, &phys);
 	if (ret) {
-		pr_warn("[lkmhook] prepare %s: 0x%lx does not translate, %d\n",
-			hook->name ? hook->name : "?",
-			(unsigned long)hook->dst, ret);
+		hk_log(HK_LOG_WARN,
+		       "prepare %s: 0x%lx does not translate, %d\n",
+		       hook->name ? hook->name : "?",
+		       (unsigned long)hook->dst, ret);
 		return ret;
 	}
 	if (copy_from_kernel_nofault(hook->orig, hook->dst, hook->len)) {
-		pr_warn("[lkmhook] prepare %s: site is not readable\n",
-			hook->name ? hook->name : "?");
+		hk_log(HK_LOG_WARN, "prepare %s: site is not readable\n",
+		       hook->name ? hook->name : "?");
 		return -EFAULT;
 	}
 	hook->checksum = crc32_le(~0U, hook->orig, hook->len);
@@ -1328,79 +1458,110 @@ int hk_patch_prepare(struct hk_patch_set *set, struct hk_patch_hook *hook)
 	return 0;
 }
 
-/*
- * the commit. every site is compared against the bytes the prepare saw before
- * the first write, so a site another writer took is reported while nothing has
- * changed. a write that fails after that point puts the sites already written
- * back and reports the failure, so a set is either all in or all out
- */
-int hk_patch_commit(struct hk_patch_set *set)
+static int hk_patch_apply_buf(void *dst, const void *src, size_t len,
+			      const struct hk_write *w)
+{
+	if (w)
+		return hk_write_run(dst, src, len, w);
+	return hk_write_text(dst, src, len);
+}
+
+int hk_patch_commit_by(struct hk_patch_set *set, const struct hk_write *w)
 {
 	struct hk_patch_hook *hook;
 	struct hk_patch_hook *failed = NULL;
+	const struct hk_write *writer;
 	u8 seen[HK_PATCH_INSNS_MAX * 4];
+	int rret;
 	int ret = 0;
 
 	if (!set)
 		return -EINVAL;
+	writer = w ? w : set->write;
 
 	list_for_each_entry(hook, &set->hooks, list) {
 		if (!hook->prepared) {
-			pr_warn("[lkmhook] commit %s: not prepared\n",
-				hook->name ? hook->name : "?");
+			hk_log(HK_LOG_WARN, "commit %s: not prepared\n",
+			       hook->name ? hook->name : "?");
 			return -EINVAL;
 		}
 		if (copy_from_kernel_nofault(seen, hook->dst, hook->len)) {
-			pr_warn("[lkmhook] commit %s: site is not readable\n",
-				hook->name ? hook->name : "?");
+			hk_log(HK_LOG_WARN, "commit %s: site is not readable\n",
+			       hook->name ? hook->name : "?");
 			return -EFAULT;
 		}
 		if (crc32_le(~0U, seen, hook->len) != hook->checksum) {
-			pr_warn("[lkmhook] commit %s: site changed since prepare\n",
-				hook->name ? hook->name : "?");
+			hk_log(HK_LOG_WARN,
+			       "commit %s: site changed since prepare\n",
+			       hook->name ? hook->name : "?");
 			return -EAGAIN;
 		}
 	}
 
 	list_for_each_entry(hook, &set->hooks, list) {
-		ret = hk_write_text(hook->dst, hook->src, hook->len);
+		ret = hk_patch_apply_buf(hook->dst, hook->src, hook->len,
+					 writer);
 		if (ret) {
 			failed = hook;
 			break;
 		}
 		hook->active = true;
 	}
-	if (!ret)
+	if (!ret) {
 		return 0;
-
-	list_for_each_entry(hook, &set->hooks, list) {
-		if (hook == failed)
-			break;
-		hk_write_text(hook->dst, hook->orig, hook->len);
-		hook->active = false;
 	}
-	pr_warn("[lkmhook] commit rolled back at %s, %d\n",
-		failed && failed->name ? failed->name : "?", ret);
+
+	rret = hk_patch_apply_buf(failed->dst, failed->orig, failed->len,
+				  writer);
+	if (rret) {
+		failed->active = true;
+		hk_log(HK_LOG_WARN, "commit restore %s failed %d\n",
+		       failed->name ? failed->name : "?", rret);
+	} else {
+		failed->active = false;
+	}
+
+	hook = failed;
+	list_for_each_entry_continue_reverse(hook, &set->hooks, list) {
+		rret = hk_patch_apply_buf(hook->dst, hook->orig, hook->len,
+					  writer);
+		if (!rret) {
+			hook->active = false;
+			continue;
+		}
+		hk_log(HK_LOG_WARN, "commit rollback %s failed %d\n",
+		       hook->name ? hook->name : "?", rret);
+	}
+	hk_log(HK_LOG_WARN, "commit rolled back at %s, %d\n",
+	       failed && failed->name ? failed->name : "?", ret);
 	return ret;
 }
 
-int hk_patch_rollback(struct hk_patch_set *set)
+int hk_patch_commit(struct hk_patch_set *set)
+{
+	return hk_patch_commit_by(set, NULL);
+}
+
+int hk_patch_rollback_by(struct hk_patch_set *set, const struct hk_write *w)
 {
 	struct hk_patch_hook *hook;
+	const struct hk_write *writer;
 	int first = 0;
 
 	if (!set)
 		return -EINVAL;
+	writer = w ? w : set->write;
 
 	list_for_each_entry(hook, &set->hooks, list) {
 		int ret;
 
 		if (!hook->active)
 			continue;
-		ret = hk_write_text(hook->dst, hook->orig, hook->len);
+		ret = hk_patch_apply_buf(hook->dst, hook->orig, hook->len,
+					 writer);
 		if (ret) {
-			pr_warn("[lkmhook] rollback %s failed %d\n",
-				hook->name ? hook->name : "?", ret);
+			hk_log(HK_LOG_WARN, "rollback %s failed %d\n",
+			       hook->name ? hook->name : "?", ret);
 			if (!first)
 				first = ret;
 			continue;
@@ -1408,6 +1569,11 @@ int hk_patch_rollback(struct hk_patch_set *set)
 		hook->active = false;
 	}
 	return first;
+}
+
+int hk_patch_rollback(struct hk_patch_set *set)
+{
+	return hk_patch_rollback_by(set, NULL);
 }
 
 void hk_patch_set_release(struct hk_patch_set *set)
@@ -1419,6 +1585,8 @@ void hk_patch_set_release(struct hk_patch_set *set)
 		return;
 	list_for_each_entry_safe(hook, tmp, &set->hooks, list) {
 		list_del(&hook->list);
+		hook->list.next = NULL;
+		hook->list.prev = NULL;
 		hook->prepared = false;
 		set->count--;
 	}

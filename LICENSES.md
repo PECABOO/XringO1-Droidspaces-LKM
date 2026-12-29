@@ -14,7 +14,9 @@ This repository is distributed under the **GNU General Public License v2.0 (`GPL
 | `patches/` (`0001`–`0006`) | `GPL-2.0` | PECABOO | Anti-brick, kCFI 16B `adrp` stub, `rstat` NULL guard, and `PIDFD_GET_USER_NAMESPACE` patches |
 | `antibrick/` | `GPL-2.0` | PECABOO | `ds-preflight` (C), KernelSU module scripts, `ds-guard`, `ds-fix-container-systemd`, read-only WebUI, packer & test suite |
 | `scripts/verify-ko-gki618.sh`, `scripts/gki-extmodversions-gate.py`, `scripts/tests/` | `GPL-2.0` | PECABOO | Unified offline GKI 6.18 anti-brick wrapper, `EXTENDED_MODVERSIONS` gate, unit/smoke tests |
-| `scripts/gki-sdk/` | `MIT` | `UniOHOS/gki-sdk@084f767e` | Vendored minimal `_elfmod.py`, `kcfi-ko-gate.py`, `abi-gate.py` with upstream MIT `LICENSE` and copyright headers preserved |
+| `scripts/audit-ko-relocs.sh`, `scripts/strip-ko.sh`, `scripts/tests/test-audit-ko-relocs.sh`, `scripts/tests/test-strip-ko.sh` | `GPL-2.0-only` | `Dere3046/_patchHarmony` + PECABOO | Direct-branch-to-OBJECT relocation auditor and DWARF-only `--strip-debug` `.ko` slimmer (preserving `.symtab`, `.BTF`, `.modinfo`, build-id, relocs) |
+| `scripts/btf-ota-audit.py`, `scripts/multi-btf-manifest.py`, `scripts/multi-btf-dispatcher.sh`, `scripts/tests/test-t53-btf-engine.sh` | `LicenseRef-MITNC-1.0` | PECABOO & `@ayyy7128` | BTF-driven cross-OTA layout/signature drift auditor, multi-BTF manifest/packer, fail-closed POSIX/mksh dispatcher, and automated test suite |
+| `scripts/gki-sdk/` | `MIT` | `PaeoniaOS/gki-sdk@084f767e` (formerly `UniOHOS/gki-sdk`) | Vendored minimal `_elfmod.py`, `kcfi-ko-gate.py`, `abi-gate.py` with upstream MIT `LICENSE` and copyright headers preserved |
 | `src/Droidspaces-LKM/` | `GPL-2.0` | `Shikochin/Droidspaces-LKM@8c14b35c` + `@ayyy7128` + PECABOO | Core `droidspaces_ns` USER_NS / PID / IPC / mount / FUSE LKM ported to GKI 6.18.21 with `0001`–`0006` & selective kCFI opt-out |
 | `src/Droidspaces-LKM/vendor/kallrecon/` | `GPL-2.0` | `Dere3046/KallRecon@b258fb67` | Embedded KallRecon symbol resolver snapshot |
 | `src/droid_lkm/` | `GPL-2.0` | `Dere3046/_patchHarmony@7af2f616` + `@ayyy7128` | Stable-tier PID / IPC / SysV / mqueue LKM ported to GKI 6.18.21 (`syscall_entry=1` kprobe dispatch) |
@@ -41,7 +43,7 @@ This repository is distributed under the **GNU General Public License v2.0 (`GPL
    - Base implementation of `droid_lkm`, plus supporting libraries `HooKern`, `KallRecon`, `KernCall`, `Type_info`, and `KMSDK`.
 3. **Linux Kernel / Android 17 GKI `6.18.21`** (`GPL-2.0-only`)
    - Reference kernel headers/configurations and companion driver sources (`devtmpfs`, `ip6table_nat`, `macvlan`, `xt_addrtype`).
-4. **[UniOHOS/gki-sdk](https://github.com/UniOHOS/gki-sdk)** (`MIT`)
+4. **[PaeoniaOS/gki-sdk](https://github.com/PaeoniaOS/gki-sdk)** (formerly `UniOHOS/gki-sdk`, `MIT`)
    - Pinned commit: `084f767eecdd876c3140e7596518bd19b4844c1e`
    - Pure-Python offline GKI 6.18 ELF / kCFI / GOT / `EXTENDED_MODVERSIONS` / CRC gates vendored under `scripts/gki-sdk/` (`_elfmod.py`, `kcfi-ko-gate.py`, `abi-gate.py`). Upstream MIT `LICENSE` and copyright headers preserved.
 5. **Community References & Ecosystem**

@@ -10,6 +10,7 @@
 #include <linux/types.h>
 
 #include "hk.h"
+#include "hk_insn.h"
 
 struct hk_kprobe {
 	struct kprobe kp;	/* kp.addr is where the probe landed */
@@ -19,14 +20,14 @@ struct hk_kprobe {
 };
 
 /*
- * use kprobe instead of hk_inline_hook when
+ * use kprobe instead of hk_inline_install when
  *   the target can run on another core while the detour is written, a hot path
  *   like device_add. register_kprobe arms the breakpoint under text_mutex and
  *   cpus_read_lock, the inline primitive writes text with no such cover
- *   the entry window holds an ftrace patch site, hk_inline_probe reports
+ *   the entry window holds an ftrace patch site, hk_inspect reports
  *   HK_INLINE_PATCHSITE. the relocator would move a patched call site into the
  *   trampoline and lose it, kprobe leaves the call site to ftrace
- *   the relocator refuses the first instructions, hk_inline_probe reports
+ *   the relocator refuses the first instructions, hk_inspect reports
  *   HK_INLINE_UNSUPPORTED
  *
  * the price is the handler contract: a probe observes a call, it does not
@@ -69,13 +70,13 @@ int hk_kprobe_remove(struct hk_kprobe *h);
 #ifdef HK_NO_KPROBE
 static inline void hk_kprobe_exit(void) { }
 #else
-/* unregister every tracked probe, called by hk_exit */
+/* unregister every tracked probe, called by hk_env_exit */
 void hk_kprobe_exit(void);
 #endif
 /*
  * probes the exit sweep could not take back, which are the ones whose handler is
  * still reached from kernel text: a module that owns such a probe must not be
- * unmapped, and this is what hk_exit_block counts. a remove the caller runs itself
+ * unmapped, and this is what hk_env_wait_exit checks. a remove the caller runs itself
  * answers the same question in its return value and does not add to this
  */
 /*
@@ -131,9 +132,43 @@ struct hk_kprobe_report {
  * directly. a kretprobe also needs the function entry, which register_kretprobe
  * enforces itself and this report cannot see
  */
+/* non short circuit gate bits returned by hk_kprobe_probe_gates */
+#define HK_KP_F_KERNEL_TEXT	(1U << 0)
+#define HK_KP_F_MODULE_TEXT	(1U << 1)
+#define HK_KP_F_CFI_PREFIX	(1U << 2)
+#define HK_KP_F_BLACKLISTED	(1U << 3)
+#define HK_KP_F_FTRACE		(1U << 4)
+#define HK_KP_F_UNALIGNED	(1U << 5)
+#define HK_KP_F_NOT_KERNEL	(1U << 6)
+
+#ifdef HK_NO_KPROBE
+static inline void hk_kprobe_probe_gates(unsigned long addr, const char *sym,
+					 u32 *gates_out,
+					 enum hk_kprobe_state *state_out,
+					 const char **reason_out)
+{
+	(void)addr;
+	(void)sym;
+	if (gates_out) {
+		*gates_out = 0;
+	}
+	if (state_out) {
+		*state_out = HK_KPROBE_UNSUPPORTED;
+	}
+	if (reason_out) {
+		*reason_out = "kprobe disabled";
+	}
+}
+#else
+void hk_kprobe_probe_gates(unsigned long addr, const char *sym,
+			   u32 *gates_out, enum hk_kprobe_state *state_out,
+			   const char **reason_out);
+#endif
+
+#ifndef HK_NO_COMPAT
 int hk_kprobe_check(const char *sym, struct hk_kprobe_report *out);
-/* the same gates on an address, for a target that was never a symbol */
 int hk_kprobe_check_at(unsigned long addr, struct hk_kprobe_report *out);
+#endif
 
 /*
  * argument and return helpers for a handler on arm64. x0 to x7 carry the first
@@ -144,16 +179,18 @@ int hk_kprobe_check_at(unsigned long addr, struct hk_kprobe_report *out);
 static inline unsigned long hk_regs_arg(const struct pt_regs *regs,
 					unsigned int n)
 {
-	if (n >= 8)
+	if (n >= HK_REGS_MAX_ARGS) {
 		return 0;
+	}
 	return regs->regs[n];
 }
 
 static inline void hk_regs_set_arg(struct pt_regs *regs, unsigned int n,
 				   unsigned long v)
 {
-	if (n < 8)
+	if (n < HK_REGS_MAX_ARGS) {
 		regs->regs[n] = v;
+	}
 }
 
 static inline unsigned long hk_regs_ret(const struct pt_regs *regs)
@@ -173,7 +210,7 @@ static inline unsigned long hk_regs_ip(const struct pt_regs *regs)
 
 static inline unsigned long hk_regs_lr(const struct pt_regs *regs)
 {
-	return regs->regs[30];
+	return regs->regs[HK_REG_LR];
 }
 
 /*
@@ -183,30 +220,36 @@ static inline unsigned long hk_regs_lr(const struct pt_regs *regs)
  */
 static inline bool hk_insn_is_frame(u32 insn)
 {
-	switch (insn & 0xFFC00000u) {
-	case 0xA9800000u:	/* stp pre index */
-	case 0xA9000000u:	/* stp offset */
-	case 0xA8800000u:	/* stp post index */
-	case 0x29800000u:	/* stp 32 pre index */
-	case 0x29000000u:	/* stp 32 offset */
-	case 0x28800000u:	/* stp 32 post index */
-		if ((insn & 0x3E0u) == 0x3E0u)
+	switch (insn & HK_INSN_FRAME_OP_MASK) {
+	case HK_INSN_STP_64_PRE:
+	case HK_INSN_STP_64_OFF:
+	case HK_INSN_STP_64_POST:
+	case HK_INSN_STP_32_PRE:
+	case HK_INSN_STP_32_OFF:
+	case HK_INSN_STP_32_POST:
+		if ((insn & HK_INSN_FRAME_RN_SP_MASK) ==
+		    HK_INSN_FRAME_RN_SP_MASK) {
 			return true;
+		}
 		break;
 	}
-	if ((insn & 0xFFC00000u) == 0xF8000000u ||
-	    (insn & 0xFFC00000u) == 0xF9000000u ||
-	    (insn & 0xFFC00000u) == 0xB8000000u ||
-	    (insn & 0xFFC00000u) == 0xB9000000u) {
-		if ((insn & 0x3E0u) == 0x3E0u)
+	if ((insn & HK_INSN_FRAME_OP_MASK) == HK_INSN_STR_64_UOFF ||
+	    (insn & HK_INSN_FRAME_OP_MASK) == HK_INSN_STR_64_IMM ||
+	    (insn & HK_INSN_FRAME_OP_MASK) == HK_INSN_STR_32_UOFF ||
+	    (insn & HK_INSN_FRAME_OP_MASK) == HK_INSN_STR_32_IMM) {
+		if ((insn & HK_INSN_FRAME_RN_SP_MASK) ==
+		    HK_INSN_FRAME_RN_SP_MASK) {
 			return true;
+		}
 	}
-	if ((insn & 0xFFC003FFu) == 0xD10003FFu ||
-	    (insn & 0xFFC003FFu) == 0xD14003FFu ||
-	    (insn & 0xFFC003FFu) == 0x910003FFu ||
-	    (insn & 0xFFC003FFu) == 0x914003FFu)
+	if ((insn & HK_INSN_FRAME_SP_MASK) == HK_INSN_SUB_64_SP ||
+	    (insn & HK_INSN_FRAME_SP_MASK) == HK_INSN_SUB_64_SP_SH ||
+	    (insn & HK_INSN_FRAME_SP_MASK) == HK_INSN_ADD_64_SP ||
+	    (insn & HK_INSN_FRAME_SP_MASK) == HK_INSN_ADD_64_SP_SH) {
 		return true;
-	return insn == 0x910003FDu || insn == 0x910003BFu;
+	}
+	return (insn & HK_INSN_FRAME_SP_MASK) == HK_INSN_ADD_FP_SP_VAL ||
+	       insn == HK_INSN_MOV_FP_SP;
 }
 
 /*
@@ -219,11 +262,17 @@ static inline bool hk_insn_is_frame(u32 insn)
  */
 static inline int hk_regs_skip(struct kprobe *p, struct pt_regs *regs)
 {
-	if (!p)
+	if (!p) {
 		return -EINVAL;
+	}
 	if (hk_insn_is_pad((u32)p->opcode) ||
-	    hk_insn_is_frame((u32)p->opcode))
+	    hk_insn_is_frame((u32)p->opcode)) {
 		return -EOPNOTSUPP;
+	}
+#ifdef __aarch64__
+	/* clear saved btype so eret after indirect call skips bti check */
+	regs->pstate &= ~(3UL << 10);
+#endif
 	regs->pc += 4;
 	return 0;
 }
@@ -243,8 +292,11 @@ static inline int hk_regs_skip(struct kprobe *p, struct pt_regs *regs)
  */
 static inline void hk_regs_return(struct pt_regs *regs)
 {
-	regs->regs[30] = hk_pac_strip(regs->regs[30]);
-	regs->pc = regs->regs[30];
+	regs->regs[HK_REG_LR] = hk_pac_strip(regs->regs[HK_REG_LR]);
+#ifdef __aarch64__
+	regs->pstate &= ~(3UL << 10);
+#endif
+	regs->pc = regs->regs[HK_REG_LR];
 }
 
 /*
@@ -259,12 +311,12 @@ static inline void hk_regs_return(struct pt_regs *regs)
  * register is stripped before the hand over, so the replacement returns to the
  * caller and not to an address the pac prologue signed. reaching the original
  * again is the address of the probed entry: the breakpoint fires a second time and
- * the handler has to let that call through, which is what the guard of hk_redir is
+ * the handler has to let that call through, which is what the guard of hk_hook is
  * for
  */
 static inline void hk_regs_redirect(struct pt_regs *regs, unsigned long fn)
 {
-	regs->regs[30] = hk_pac_strip(regs->regs[30]);
+	regs->regs[HK_REG_LR] = hk_pac_strip(regs->regs[HK_REG_LR]);
 	regs->pc = fn;
 }
 #endif

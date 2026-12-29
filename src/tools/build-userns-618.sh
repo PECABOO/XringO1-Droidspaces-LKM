@@ -114,10 +114,10 @@ bash "$kernel_source/scripts/syscallhdr.sh" \
     --abis common,64,renameat,rlimit,memfd_secret --emit-nr \
     "$kernel_source/scripts/syscall.tbl" "$output/generated/asm/unistd_64.h"
 
-prefix_flags="-ffile-prefix-map=$root=/ds-v35-build"
-prefix_flags+=" -ffile-prefix-map=$kernel_source=/ds-v35-build/kernel-src"
-prefix_flags+=" -ffile-prefix-map=$kernel_build=/ds-v35-build/kbuild"
-prefix_flags+=" -ffile-prefix-map=$output=/ds-v35-build/out"
+prefix_flags="-ffile-prefix-map=$root=/ds-v35-build -fmacro-prefix-map=$root=/ds-v35-build"
+prefix_flags+=" -ffile-prefix-map=$kernel_source=ksrc -fmacro-prefix-map=$kernel_source=ksrc"
+prefix_flags+=" -ffile-prefix-map=$kernel_build=kbuild -fmacro-prefix-map=$kernel_build=kbuild"
+prefix_flags+=" -ffile-prefix-map=$output=/ds-v35-build/out -fmacro-prefix-map=$output=/ds-v35-build/out"
 
 flags="-fsanitize=kcfi -fsanitize-cfi-icall-experimental-normalize-integers -ffixed-x18"
 flags+=" -mbranch-protection=pac-ret+bti -fno-stack-check -I$output/generated"

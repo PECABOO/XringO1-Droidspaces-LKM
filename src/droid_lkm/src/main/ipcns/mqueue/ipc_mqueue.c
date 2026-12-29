@@ -168,7 +168,7 @@ struct mqueue_inode_info {
 
 	struct sigevent notify;
 	struct pid *notify_owner;
-	u32 notify_self_exec_id;
+	u64 notify_self_exec_id;
 	struct user_namespace *notify_user_ns;
 	struct ucounts *ucounts;	/* user who created, for accounting */
 	struct sock *notify_sock;
@@ -199,7 +199,7 @@ static inline struct mqueue_inode_info *MQUEUE_I(struct inode *inode)
  */
 static inline struct ipc_namespace *__get_ns_from_inode(struct inode *inode)
 {
-	return get_ipc_ns(inode->i_sb->s_fs_info);
+	return droid_lkm_ipcns_get_not_zero(inode->i_sb->s_fs_info);
 }
 
 static struct ipc_namespace *get_ns_from_inode(struct inode *inode)
@@ -325,8 +325,8 @@ static __nocfi noinline struct inode *mqueue_get_inode(struct super_block *sb,
 
 	inode->i_ino = get_next_ino();
 	inode->i_mode = mode;
-	inode->i_uid = current_fsuid();
-	inode->i_gid = current_fsgid();
+	inode->i_uid = droid_lkm_current_cred()->fsuid;
+	inode->i_gid = droid_lkm_current_cred()->fsgid;
 	droid_lkm_mq_inode_init_ts(inode);
 
 	if (S_ISREG(mode)) {
@@ -416,11 +416,17 @@ static __nocfi noinline struct inode *mqueue_get_inode(struct super_block *sb,
 			spin_unlock(&mq_lock);
 		}
 	} else if (S_ISDIR(mode)) {
+		static const struct file_operations mq_fallback_dir_fops = {
+			.llseek = noop_llseek,
+		};
+
 		inc_nlink(inode);
 		/* Some things misbehave if size == 0 on a directory */
 		inode->i_size = 2 * DIRENT_SIZE;
 		inode->i_op = &mqueue_dir_inode_operations;
-		inode->i_fop = &simple_dir_operations;
+		inode->i_fop = droid_lkm_ks.simple_dir_operations ?
+				       droid_lkm_ks.simple_dir_operations :
+				       &mq_fallback_dir_fops;
 	}
 
 	return inode;
@@ -470,8 +476,19 @@ static void mqueue_fs_context_free(struct fs_context *fc)
 {
 	struct mqueue_fs_context *ctx = fc->fs_private;
 
-	put_ipc_ns(ctx->ipc_ns);
+	droid_lkm_ipcns_put(ctx->ipc_ns);
 	kfree(ctx);
+}
+
+static void mqueue_set_user_ns(struct fs_context *fc, struct ipc_namespace *ns)
+{
+	struct user_namespace *old = fc->user_ns;
+
+	/* A stub put_user_ns() cannot release the VFS-owned reference. */
+	if (droid_lkm_userns_runtime_only())
+		return;
+	fc->user_ns = droid_lkm_get_user_ns(droid_lkm_ipcns_user_ns(ns));
+	put_user_ns(old);
 }
 
 static int mqueue_init_fs_context(struct fs_context *fc)
@@ -482,9 +499,8 @@ static int mqueue_init_fs_context(struct fs_context *fc)
 	if (!ctx)
 		return -ENOMEM;
 
-	ctx->ipc_ns = get_ipc_ns(droid_lkm_ipcns_current());
-	put_user_ns(fc->user_ns);
-	fc->user_ns = droid_lkm_get_user_ns(droid_lkm_ipcns_user_ns(ctx->ipc_ns));
+	ctx->ipc_ns = droid_lkm_ipcns_get(droid_lkm_ipcns_current());
+	mqueue_set_user_ns(fc, ctx->ipc_ns);
 	fc->fs_private = ctx;
 	fc->ops = &mqueue_fs_context_ops;
 	return 0;
@@ -505,10 +521,9 @@ static __nocfi noinline struct vfsmount *mq_create_mount(struct ipc_namespace *n
 
 	ctx = fc->fs_private;
 	ctx->newns = true;
-	put_ipc_ns(ctx->ipc_ns);
-	ctx->ipc_ns = get_ipc_ns(ns);
-	put_user_ns(fc->user_ns);
-	fc->user_ns = droid_lkm_get_user_ns(droid_lkm_ipcns_user_ns(ctx->ipc_ns));
+	droid_lkm_ipcns_put(ctx->ipc_ns);
+	ctx->ipc_ns = droid_lkm_ipcns_get(ns);
+	mqueue_set_user_ns(fc, ctx->ipc_ns);
 
 	mnt = fc_mount(fc);
 	put_fs_context(fc);
@@ -587,8 +602,7 @@ static void mqueue_evict_inode(struct inode *inode)
 		put_ucounts(info->ucounts);
 		info->ucounts = NULL;
 	}
-	if (ipc_ns)
-		put_ipc_ns(ipc_ns);
+	droid_lkm_ipcns_put(ipc_ns);
 }
 
 static int mqueue_create_attr(struct dentry *dentry, umode_t mode, void *arg)
@@ -627,7 +641,7 @@ static int mqueue_create_attr(struct dentry *dentry, umode_t mode, void *arg)
 		goto out_unlock;
 	}
 
-	put_ipc_ns(ipc_ns);
+	droid_lkm_ipcns_put(ipc_ns);
 	dir->i_size += DIRENT_SIZE;
 	droid_lkm_mq_inode_init_ts(dir);
 
@@ -636,8 +650,7 @@ static int mqueue_create_attr(struct dentry *dentry, umode_t mode, void *arg)
 	return 0;
 out_unlock:
 	spin_unlock(&mq_lock);
-	if (ipc_ns)
-		put_ipc_ns(ipc_ns);
+	droid_lkm_ipcns_put(ipc_ns);
 	return error;
 }
 
@@ -842,7 +855,7 @@ static __nocfi noinline void __do_notify(struct mqueue_inode_info *info)
 			sig_i.si_pid = task_tgid_nr_ns(current,
 						ns_of_pid(info->notify_owner));
 			sig_i.si_uid = from_kuid_munged(info->notify_user_ns,
-						current_uid());
+						droid_lkm_current_cred()->uid);
 			/*
 			 * We can't use kill_pid_info(), this signal should
 			 * bypass check_kill_permission(). It is from kernel
@@ -851,8 +864,8 @@ static __nocfi noinline void __do_notify(struct mqueue_inode_info *info)
 			 * signals to programs that don't expect them.
 			 */
 			task = pid_task(info->notify_owner, PIDTYPE_TGID);
-			if (task && task->self_exec_id ==
-						info->notify_self_exec_id) {
+			if (task && droid_lkm_task_self_exec_id(task) ==
+			    info->notify_self_exec_id) {
 				do_send_sig_info(info->notify.sigev_signo,
 						&sig_i, task, PIDTYPE_TGID);
 			}
@@ -1442,6 +1455,11 @@ static __nocfi noinline int do_mq_notify(mqd_t mqdes, const struct sigevent *not
 			!valid_signal(notification->sigev_signo)) {
 			return -EINVAL;
 		}
+		/* without a verified exec ID we cannot safely deliver a signal */
+		if (notification->sigev_notify == SIGEV_SIGNAL &&
+		    !droid_lkm_layout_ok(DROID_LKM_F_TASK_SELF_EXEC_ID)) {
+			return -EOPNOTSUPP;
+		}
 		if (notification->sigev_notify == SIGEV_THREAD) {
 			long timeo;
 
@@ -1527,7 +1545,7 @@ retry:
 			info->notify.sigev_signo = notification->sigev_signo;
 			info->notify.sigev_value = notification->sigev_value;
 			info->notify.sigev_notify = SIGEV_SIGNAL;
-			info->notify_self_exec_id = current->self_exec_id;
+			info->notify_self_exec_id = droid_lkm_task_self_exec_id(current);
 			break;
 		}
 
@@ -1824,7 +1842,10 @@ int droid_lkm_mq_init_ns(struct ipc_namespace *ns)
 
 void droid_lkm_mq_clear_sbinfo(struct ipc_namespace *ns)
 {
+	/* pair with __get_ns_from_inode() before dropping the mount */
+	spin_lock(&mq_lock);
 	droid_lkm_mq_ptr(ns)->mnt_sb->s_fs_info = NULL;
+	spin_unlock(&mq_lock);
 }
 
 int __init droid_lkm_mqueue_fs_init(void)
@@ -1885,6 +1906,7 @@ out_filesystem:
 	unregister_filesystem(&mqueue_fs_type);
 	droid_lkm_mqueue_shim_retract();
 out_kmem:
+	rcu_barrier();
 	kmem_cache_destroy(mqueue_inode_cachep);
 	return error;
 }
@@ -1893,5 +1915,6 @@ void droid_lkm_mqueue_fs_exit(void)
 {
 	droid_lkm_retire_mq_sysctls(droid_lkm_ipcns_host_ns());
 	unregister_filesystem(&mqueue_fs_type);
+	rcu_barrier();
 	kmem_cache_destroy(mqueue_inode_cachep);
 }

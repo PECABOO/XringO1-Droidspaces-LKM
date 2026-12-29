@@ -33,11 +33,15 @@ void ds_ipc_task_install(struct ds_ipc_task *state, struct task_struct *task)
 {
 	unsigned long flags;
 
-	/* Task state is keyed by the calling task and released from its exit
-	 * path.  Installing another task's state would leave the hash entry
-	 * behind after that task is gone, so the invariant is asserted here.
+	/* Task state is keyed by @task and released from its exit path.
+	 * Called either by @task itself (ds_ipc_task_get_current) or by its
+	 * parent for a freshly forked TASK_NEW child before wake_up_new_task()
+	 * (ds_kernel_clone).  Reject NULL pointers or an already-running
+	 * foreign task whose exit path may race or have already passed.
 	 */
-	WARN_ON_ONCE(task != current);
+	if (WARN_ON_ONCE(!state || !task))
+		return;
+	WARN_ON_ONCE(task != current && READ_ONCE(task->__state) != TASK_NEW);
 	state->task = task;
 	INIT_LIST_HEAD(&state->shm_clist);
 	spin_lock_irqsave(&task_states_lock, flags);

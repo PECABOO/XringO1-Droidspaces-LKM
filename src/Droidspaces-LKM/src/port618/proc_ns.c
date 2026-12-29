@@ -1,14 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0
-/* v1.2.3-exp fix #1: this TU contains indirect-call sites whose kCFI type
- * hashes were computed against the g1d099 headers and do not match the
- * g284 device kernel. Disable the *check* emitted inside this TU only;
- * the per-function __kcfi_typeid preamble MUST stay, because the kernel
- * calls these functions back through ops / kprobe / file_operations and
- * verifies that preamble. This is why -fsanitize=kcfi is NOT removed
- * globally. Placed before the #includes so header inlines (dir_emit,
- * proc_fill_cache, ...) are covered too.
- */
-#pragma clang attribute push(DS_KCFI_OPT_OUT, apply_to = function)
 #include <linux/proc_fs.h>
 #include <linux/nsproxy.h>
 #include <linux/ptrace.h>
@@ -190,4 +180,3 @@ const struct inode_operations proc_ns_dir_inode_operations = {
 	.getattr	= pid_getattr,
 	.setattr	= proc_setattr,
 };
-#pragma clang attribute pop

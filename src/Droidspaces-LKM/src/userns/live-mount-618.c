@@ -1,16 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Generated from the exact prepared tree. All real topology mutations use
  * HOST locks, lists and native copy_tree/umount_tree. No private mount domain. */
-/* v1.2.3-exp fix #1: this TU contains indirect-call sites whose kCFI type
- * hashes were computed against the g1d099 headers and do not match the
- * g284 device kernel. Disable the *check* emitted inside this TU only;
- * the per-function __kcfi_typeid preamble MUST stay, because the kernel
- * calls these functions back through ops / kprobe / file_operations and
- * verifies that preamble. This is why -fsanitize=kcfi is NOT removed
- * globally. Placed before the #includes so header inlines (dir_emit,
- * proc_fill_cache, ...) are covered too.
- */
-#pragma clang attribute push(DS_KCFI_OPT_OUT, apply_to = function)
 #include <linux/syscalls.h>
 #include <linux/cred.h>
 #include <linux/fs_struct.h>
@@ -1403,4 +1393,3 @@ bool ds_userns_mnt_may_suid(struct vfsmount *mnt)
 	       real_mount(mnt)->mnt_ns == current->nsproxy->mnt_ns &&
 	       current_in_userns(mnt->mnt_sb->s_user_ns);
 }
-#pragma clang attribute pop

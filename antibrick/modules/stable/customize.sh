@@ -22,10 +22,10 @@ check_hash() {
     actual=$(ds_sha256 "$MODPATH/$1")
     [ "$actual" = "$2" ] || abort "! $1 校验失败。"
 }
-check_hash kernel/droid_lkm.ko 320604dbb7d34a7ab91ff297572f502463d9081ab42de1aef61dd57252a12ae0
-check_hash kernel/ds_ip6table_nat.ko d6fb3d512cfe111f5af916551a87f7ccb3f538e7ce6791bc7edc2f392a5b47bf
-check_hash kernel/ds_devtmpfs.ko d0dec51ba05aabe96ee1dc59ce9065426a528ac18e0ea83b806721d44967df0c
-check_hash kernel/ds_macvlan.ko 7a88b8a47190b6a5dcb3931f55eba34dd1d251e73c63b42a7a42d266bd7c3f8c
+check_hash kernel/droid_lkm.ko 5a80591b3d8669b2c9fbdc86917a48db9af69a71f055d01e1f08510f90df637f
+check_hash kernel/ds_ip6table_nat.ko 92ce24b7340bbd89f4a9e64883580c7ad5fc89076b97b9c04aa417dc53ce0d70
+check_hash kernel/ds_devtmpfs.ko f589f68ce12673d61af0b8d21d1a8e364a0d26bc3d267fa139c8468f980011d0
+check_hash kernel/ds_macvlan.ko 06054712e646c2048c13b7584c91435aee78b4c139b342a52be60a0c2bbd40d0
 
 # KernelSU's busybox unzip does not restore the exec bit stored in the archive,
 # so the payload arrives as 0644.  Make it executable before probing it;
@@ -63,7 +63,7 @@ ui_print "- 内核检查通过：$(uname -r)"
 ui_print '- 正在执行安装前预检（不会加载任何内核模块）……'
 if "$MODPATH/bin/ds-preflight" --root "${DS_ROOT:-}" --no-backend-check --no-symbol-check \
     --payload "$MODPATH/kernel/droid_lkm.ko" \
-    --payload-sha256 320604dbb7d34a7ab91ff297572f502463d9081ab42de1aef61dd57252a12ae0 \
+    --payload-sha256 5a80591b3d8669b2c9fbdc86917a48db9af69a71f055d01e1f08510f90df637f \
     >"$MODPATH/preflight.log" 2>&1; then
     ui_print '- 预检通过：安装期闸门全部放行（后端互斥由开机 service.sh 把关）。'
 else

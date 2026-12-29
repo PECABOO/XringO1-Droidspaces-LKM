@@ -60,4 +60,29 @@ static inline bool hk_is_inlined(const struct hk_call_site *site)
 	return site->state == HK_CALL_STATE_NO_DIRECT_CALL;
 }
 
+#define HK_DATA_REF_MAX		16
+#define HK_DATA_REF_ADRP_LDR	1
+#define HK_DATA_REF_ADRP_ADD	2
+
+struct hk_data_ref {
+	unsigned long slot;
+	u32 offset;
+	u32 kind;
+	u32 reg;
+};
+
+struct hk_data_scan {
+	const char *func_name;
+	unsigned long func_addr;
+	unsigned long func_end;
+	size_t func_size;
+	size_t max_insns;
+	size_t scanned_insns;
+	u32 flags;
+	struct hk_data_ref refs[HK_DATA_REF_MAX];
+	u32 ref_count;
+};
+
+int hk_probe_data_refs(struct hk_data_scan *scan);
+
 #endif

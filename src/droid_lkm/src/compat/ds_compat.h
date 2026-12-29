@@ -8,6 +8,18 @@
 
 #include <linux/types.h>
 
+/*
+ * Reached indirectly so the entry needs a BTI landing pad on a real device;
+ * preserve PAC return signing when the kernel build enables it.
+ */
+#ifndef DROID_LKM_ENTRY
+#ifdef __ARM_FEATURE_PAC_DEFAULT
+#define DROID_LKM_ENTRY __attribute__((target("branch-protection=pac-ret+bti")))
+#else
+#define DROID_LKM_ENTRY __attribute__((target("branch-protection=bti")))
+#endif
+#endif
+
 enum ds_compat_state {
 	DS_COMPAT_OK = 0,
 	DS_COMPAT_NO_TYPE,	/* the running kernel has no such struct in BTF */
@@ -70,6 +82,17 @@ struct ds_compat_sym {
 /* resolve one module's symbol table, a name the kernel does not carry stays 0 */
 int ds_compat_bind(const struct ds_compat_sym *tab, unsigned int count);
 
+/* private writable alias for a single-page kernel RO/ro_after_init target */
+struct ds_compat_rodata_map {
+	void *vmap_base;
+	void *writable;
+	unsigned long pfn;
+	bool owned;
+};
+
+int ds_compat_rodata_map(void *dst, size_t len, struct ds_compat_rodata_map *m);
+void ds_compat_rodata_unmap(struct ds_compat_rodata_map *m);
+
 /* one write for a pointer field, the cascade every data patch uses */
 int ds_compat_write(void *dst, unsigned long val);
 
@@ -78,6 +101,9 @@ void ds_compat_layout_exit(void);
 void ds_compat_layout_fallback(struct ds_compat_layout *l);
 void ds_compat_layout_force_build(struct ds_compat_layout *l);
 const char *ds_compat_state_name(u8 state);
+
+/* one state, one answer: is the offset this field carries safe to dereference */
+bool ds_compat_layout_verified(u8 state);
 
 /* no BTF: verify the kernel owned structs against symbols, refuse the rest */
 bool ds_compat_layout_anchor(struct ds_compat_layout *l);

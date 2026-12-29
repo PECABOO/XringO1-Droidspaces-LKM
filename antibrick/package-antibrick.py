@@ -27,37 +27,37 @@ ZIP_TIME = (2026, 12, 8, 0, 0, 0)
 
 STABLE = {
     "dir": MODULES / "stable",
-    "zip": "xring-o1-droidspaces-stable-nouserns-v1.2.9-antibrick.zip",
+    "zip": "xring-o1-droidspaces-stable-nouserns-v1.3.0-antibrick.zip",
     "id": "xring_o1_droidspaces",
     "payloads": {
-        "droid_lkm.ko": "320604dbb7d34a7ab91ff297572f502463d9081ab42de1aef61dd57252a12ae0",
-        "ds_ip6table_nat.ko": "d6fb3d512cfe111f5af916551a87f7ccb3f538e7ce6791bc7edc2f392a5b47bf",
-        "ds_devtmpfs.ko": "d0dec51ba05aabe96ee1dc59ce9065426a528ac18e0ea83b806721d44967df0c",
-        "ds_macvlan.ko": "7a88b8a47190b6a5dcb3931f55eba34dd1d251e73c63b42a7a42d266bd7c3f8c",
+        "droid_lkm.ko": "5a80591b3d8669b2c9fbdc86917a48db9af69a71f055d01e1f08510f90df637f",
+        "ds_ip6table_nat.ko": "92ce24b7340bbd89f4a9e64883580c7ad5fc89076b97b9c04aa417dc53ce0d70",
+        "ds_devtmpfs.ko": "f589f68ce12673d61af0b8d21d1a8e364a0d26bc3d267fa139c8468f980011d0",
+        "ds_macvlan.ko": "06054712e646c2048c13b7584c91435aee78b4c139b342a52be60a0c2bbd40d0",
     },
     "forbidden_payloads": ("droidspaces-ns", "ds_xt_addrtype"),
-    "version": ("stable-nouserns-v1.2.9", 1290),
+    "version": ("stable-nouserns-v1.3.0", 1300),
 }
 
 USERNS = {
     "dir": MODULES / "userns",
-    "zip": "xring-o1-droidspaces-userns-v35-v1.2.9-antibrick.zip",
+    "zip": "xring-o1-droidspaces-userns-v35-v1.3.0-antibrick.zip",
     "id": "xring_o1_droidspaces_userns",
     "payloads": {
         "droidspaces-ns-o1-fuse-pidref-v35-current.ko":
-            "a8b677e4e2669f1ef1dc1d4c5522d97a0c1d89c23d7e8f749680c99df3ecbbce",
+            "b886be52db1ab7429bf9e67ae543e4a9e6c3542e3e41dae684b27c88a8e76003",
         "ds_xt_addrtype-kallrecon-g284-diag.ko":
-            "bd923c8922b860de01bb4b189c7882265318c3d386331d0a96c8240edf2ea4e0",
+            "7d1be40a10ee3b8b4596d573cb8dd298c1bdcb9eee16d5e5f83e55dfa72872e7",
         "ds_ip6table_nat.ko":
-            "d6fb3d512cfe111f5af916551a87f7ccb3f538e7ce6791bc7edc2f392a5b47bf",
+            "92ce24b7340bbd89f4a9e64883580c7ad5fc89076b97b9c04aa417dc53ce0d70",
         "ds_devtmpfs.ko":
-            "d0dec51ba05aabe96ee1dc59ce9065426a528ac18e0ea83b806721d44967df0c",
+            "f589f68ce12673d61af0b8d21d1a8e364a0d26bc3d267fa139c8468f980011d0",
         "ds_macvlan.ko":
-            "7a88b8a47190b6a5dcb3931f55eba34dd1d251e73c63b42a7a42d266bd7c3f8c",
+            "06054712e646c2048c13b7584c91435aee78b4c139b342a52be60a0c2bbd40d0",
     },
     # droid_lkm is the stable tier's own payload and must never appear here.
     "forbidden_payloads": ("droid_lkm.ko",),
-    "version": ("v1.2.9-antibrick", 1290),
+    "version": ("v1.3.0-antibrick", 1300),
 }
 
 # Load order verified on the stock boot_b + v35 device (M2 report, section 11).

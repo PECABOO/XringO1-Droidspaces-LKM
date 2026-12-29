@@ -179,8 +179,9 @@ static int prepare_entries(const char *name, struct pid_entry **out, unsigned in
     for (i = 0; i < n; i++) {
         char namebuf[64];
         /* kallsyms reports the distance to the next symbol, including the
-         * cacheline padding after this array. Accept only a zero-filled tail. */
-        if (size - i * sizeof(*entries) < 64 &&
+         * cacheline padding (or KASAN global redzone) after this array.
+         * Accept only a zero-filled tail. */
+        if ((IS_ENABLED(CONFIG_KASAN) || size - i * sizeof(*entries) < 64) &&
             !memchr_inv(entries + i, 0, size - i * sizeof(*entries))) {
             n = i;
             break;
