@@ -1,19 +1,17 @@
-diff -ruN Droidspaces-LKM-base/Makefile Droidspaces-LKM/Makefile
---- Droidspaces-LKM-base/Makefile	2026-12-29 13:13:16.667859410 +0800
-+++ Droidspaces-LKM/Makefile	2026-12-29 13:48:06.413373714 +0800
+--- a/Makefile	2026-12-29 18:39:11.145281696 +0800
++++ b/Makefile	2026-12-30 10:33:50.666139265 +0800
 @@ -28,7 +28,7 @@
  droidspaces_ns-y += src/userns/user_namespace.o src/userns/credentials.o src/userns/utsname.o \
  	src/userns/live-credentials.o src/userns/live-proc.o src/userns/live-syscalls.o src/userns/live-fs-context.o src/userns/live-super.o \
  	src/userns/live-identity.o src/userns/live-groups.o src/userns/live-stat.o src/userns/live-capabilities.o \
--	src/userns/live-fuse.o src/userns/live-fuse-request.o src/userns/live-fuse-inode.o src/userns/live-fuse-dir.o src/userns/live-fuse-acl.o src/userns/fuse-original.o src/userns/syscall-original.o src/userns/live-netlink.o src/userns/live-sock.o src/userns/sock-original.o src/userns/live-scm.o src/userns/live-unix.o src/userns/live-cgroup.o src/userns/live-rstat.o src/userns/live-time.o src/userns/live-sysfs.o src/userns/live-proc-status.o src/userns/live-nsfs.o src/userns/nsfs-original.o src/userns/live-vfs.o src/userns/live-exec.o src/userns/live-mm.o src/userns/mm-original.o
-+	src/userns/live-fuse.o src/userns/live-fuse-request.o src/userns/live-fuse-inode.o src/userns/live-fuse-dir.o src/userns/live-fuse-acl.o src/userns/fuse-original.o src/userns/live-overlayfs.o src/userns/overlayfs-original.o src/userns/syscall-original.o src/userns/live-netlink.o src/userns/live-sock.o src/userns/sock-original.o src/userns/live-scm.o src/userns/live-unix.o src/userns/live-cgroup.o src/userns/live-rstat.o src/userns/live-time.o src/userns/live-sysfs.o src/userns/live-proc-status.o src/userns/live-nsfs.o src/userns/nsfs-original.o src/userns/live-vfs.o src/userns/live-exec.o src/userns/live-mm.o src/userns/mm-original.o
+-	src/userns/live-fuse.o src/userns/live-fuse-request.o src/userns/live-fuse-inode.o src/userns/live-fuse-dir.o src/userns/live-fuse-acl.o src/userns/fuse-original.o src/userns/syscall-original.o src/userns/live-netlink.o src/userns/live-sock.o src/userns/sock-original.o src/userns/live-scm.o src/userns/live-unix.o src/userns/live-cgroup.o src/userns/live-rstat.o src/userns/live-time.o src/userns/live-sysfs.o src/userns/live-proc-status.o src/userns/live-nsfs.o src/userns/nsfs-original.o src/userns/live-vfs.o src/userns/live-exec.o src/userns/live-mm.o src/userns/mm-original.o src/userns/live-idmap-binds.o
++	src/userns/live-fuse.o src/userns/live-fuse-request.o src/userns/live-fuse-inode.o src/userns/live-fuse-dir.o src/userns/live-fuse-acl.o src/userns/fuse-original.o src/userns/live-overlayfs.o src/userns/overlayfs-original.o src/userns/syscall-original.o src/userns/live-netlink.o src/userns/live-sock.o src/userns/sock-original.o src/userns/live-scm.o src/userns/live-unix.o src/userns/live-cgroup.o src/userns/live-rstat.o src/userns/live-time.o src/userns/live-sysfs.o src/userns/live-proc-status.o src/userns/live-nsfs.o src/userns/nsfs-original.o src/userns/live-vfs.o src/userns/live-exec.o src/userns/live-mm.o src/userns/mm-original.o src/userns/live-idmap-binds.o
  ifeq ($(PORT_DIR),src/port618)
  droidspaces_ns-y += src/userns/live-ucounts-618.o src/userns/live-mount-618.o
  else
-diff -ruN Droidspaces-LKM-base/src/port618/hooks.c Droidspaces-LKM/src/port618/hooks.c
---- Droidspaces-LKM-base/src/port618/hooks.c	2026-12-29 13:10:32.690499588 +0800
-+++ Droidspaces-LKM/src/port618/hooks.c	2026-12-29 13:48:06.391373574 +0800
-@@ -37,6 +37,7 @@
+--- a/src/port618/hooks.c	2026-12-30 10:33:41.169071797 +0800
++++ b/src/port618/hooks.c	2026-12-30 10:33:50.636283461 +0800
+@@ -38,6 +38,7 @@
  extern u32 ds_userns_ns_ioctl_original[];
  extern u32 ds_userns_sk_getsockopt_original[];
  extern u32 ds_userns_fuse_get_tree_original[];
@@ -21,7 +19,7 @@ diff -ruN Droidspaces-LKM-base/src/port618/hooks.c Droidspaces-LKM/src/port618/h
  extern u32 ds_userns_fuse_conn_init_original[];
  extern u32 ds_userns_memfd_create_original[];
  extern long __arm64_sys_ds_reboot(const struct pt_regs *regs);
-@@ -295,6 +296,7 @@
+@@ -296,6 +297,7 @@
  static struct ds_hook hooks[] = {
  #ifdef DS_USERNS_LIVE
  	HOOK_ORIGINAL("fuse_get_tree", ds_userns_fuse_get_tree, ds_userns_fuse_get_tree_original),
@@ -29,9 +27,8 @@ diff -ruN Droidspaces-LKM-base/src/port618/hooks.c Droidspaces-LKM/src/port618/h
  	HOOK_ORIGINAL("fuse_conn_init", ds_userns_fuse_conn_init_native,
  		ds_userns_fuse_conn_init_original),
  	HOOK_ORIGINAL("__fuse_simple_request", ds_userns_fuse_simple_request, ds_userns_fuse_simple_request_original),
-diff -ruN Droidspaces-LKM-base/src/userns/live-fs-context.c Droidspaces-LKM/src/userns/live-fs-context.c
---- Droidspaces-LKM-base/src/userns/live-fs-context.c	2026-12-08 00:00:00.000000000 +0800
-+++ Droidspaces-LKM/src/userns/live-fs-context.c	2026-12-29 13:48:06.293372947 +0800
+--- a/src/userns/live-fs-context.c	2026-12-08 00:00:00.000000000 +0800
++++ b/src/userns/live-fs-context.c	2026-12-30 10:33:50.636657685 +0800
 @@ -31,8 +31,11 @@
  	 */
  	if (purpose == FS_CONTEXT_FOR_MOUNT &&
@@ -46,9 +43,8 @@ diff -ruN Droidspaces-LKM-base/src/userns/live-fs-context.c Droidspaces-LKM/src/
  
  	fc = kzalloc(sizeof(struct fs_context), GFP_KERNEL_ACCOUNT);
  	if (!fc)
-diff -ruN Droidspaces-LKM-base/src/userns/live.h Droidspaces-LKM/src/userns/live.h
---- Droidspaces-LKM-base/src/userns/live.h	2026-12-08 17:14:51.536019103 +0800
-+++ Droidspaces-LKM/src/userns/live.h	2026-12-29 13:48:06.324373145 +0800
+--- a/src/userns/live.h	2026-12-08 17:14:51.536019103 +0800
++++ b/src/userns/live.h	2026-12-30 10:33:50.636983691 +0800
 @@ -95,6 +95,9 @@
  int ds_userns_unix_dgram_recvmsg_entry(struct socket *, struct msghdr *, size_t, int);
  int ds_userns_unix_seqpacket_recvmsg(struct socket *, struct msghdr *, size_t, int);
@@ -59,10 +55,9 @@ diff -ruN Droidspaces-LKM-base/src/userns/live.h Droidspaces-LKM/src/userns/live
  struct fuse_conn;
  struct fuse_mount;
  struct fuse_iqueue_ops;
-diff -ruN Droidspaces-LKM-base/src/userns/live-overlayfs.c Droidspaces-LKM/src/userns/live-overlayfs.c
---- Droidspaces-LKM-base/src/userns/live-overlayfs.c	1970-01-01 08:00:00.000000000 +0800
-+++ Droidspaces-LKM/src/userns/live-overlayfs.c	2026-12-29 17:50:51.593533682 +0800
-@@ -0,0 +1,181 @@
+--- a/src/userns/live-overlayfs.c	1970-01-01 08:00:00.000000000 +0800
++++ b/src/userns/live-overlayfs.c	2026-12-30 10:40:49.399498613 +0800
+@@ -0,0 +1,187 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * T54-3: Opt-in userxattr-only native overlayfs support for child user
@@ -233,7 +228,13 @@ diff -ruN Droidspaces-LKM-base/src/userns/live-overlayfs.c Droidspaces-LKM/src/u
 +			 sb->s_user_ns != child_ns ||
 +			 !ofs->creator_cred ||
 +			 ofs->creator_cred->user_ns != child_ns)) {
-+		pr_warn_ratelimited("droidspaces_ns: child userns overlayfs post-mount invariant warning\n");
++		pr_err_ratelimited("droidspaces_ns: child userns overlayfs post-mount invariant failed; rejecting\n");
++		/*
++		 * Do NOT jump to reject: ovl_fill_super() already set sb->s_root
++		 * and sb->s_op, so generic_shutdown_super() will call ovl_sync_fs()
++		 * and ovl_put_super() -> ovl_free_fs(ofs) on return -EPERM.
++		 */
++		return -EPERM;
 +	}
 +	return 0;
 +
@@ -244,9 +245,8 @@ diff -ruN Droidspaces-LKM-base/src/userns/live-overlayfs.c Droidspaces-LKM/src/u
 +	}
 +	return err;
 +}
-diff -ruN Droidspaces-LKM-base/src/userns/overlayfs-original.S Droidspaces-LKM/src/userns/overlayfs-original.S
---- Droidspaces-LKM-base/src/userns/overlayfs-original.S	1970-01-01 08:00:00.000000000 +0800
-+++ Droidspaces-LKM/src/userns/overlayfs-original.S	2026-12-29 13:47:41.144212132 +0800
+--- a/src/userns/overlayfs-original.S	1970-01-01 08:00:00.000000000 +0800
++++ b/src/userns/overlayfs-original.S	2026-12-30 10:33:50.637404063 +0800
 @@ -0,0 +1,12 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/* Only a checked, position-independent native prologue is copied here. */

@@ -38,6 +38,7 @@
 #include "live-idmap-binds.h"
 
 extern unsigned long kallsyms_name_to_addr(const char *name);
+extern struct rw_semaphore namespace_sem;
 
 #define DS_VFSUIDT_INIT_RAW(v) ((vfsuid_t){ .val = (v) })
 #define DS_VFSGIDT_INIT_RAW(v) ((vfsgid_t){ .val = (v) })
@@ -269,12 +270,15 @@ int ds_userns_can_idmap_mount(struct mount *mnt,
 
 static struct mnt_idmap *(*ds_alloc_mnt_idmap_fn)(struct user_namespace *);
 
-static void ds_sync_mount_attrs(struct mount *mnt,
-				const struct mount_attr *attr)
+static int ds_sync_mount_attrs(struct mount *mnt,
+			       const struct mount_attr *attr)
 {
 	unsigned int clr_flags = 0;
 	unsigned int set_flags = 0;
-	unsigned int mnt_flags;
+	unsigned int mnt_flags = READ_ONCE(mnt->mnt.mnt_flags);
+
+	if ((attr->attr_set | attr->attr_clr) & MOUNT_ATTR_NOSYMFOLLOW)
+		return -EOPNOTSUPP;
 
 	if (attr->attr_clr & MOUNT_ATTR_RDONLY)
 		clr_flags |= MNT_READONLY;
@@ -311,16 +315,33 @@ static void ds_sync_mount_attrs(struct mount *mnt,
 			/* strictatime clears MNT_NOATIME | MNT_RELATIME */
 			break;
 		default:
-			break;
+			return -EINVAL;
 		}
 	}
 
 	if (!clr_flags && !set_flags)
-		return;
+		return 0;
 
-	mnt_flags = READ_ONCE(mnt->mnt.mnt_flags);
+	/* Mirror fs/namespace.c lock checks: never clear MNT_LOCK_* flags. */
+	if ((mnt_flags & MNT_LOCK_READONLY) &&
+	    (clr_flags & MNT_READONLY) && !(set_flags & MNT_READONLY))
+		return -EPERM;
+	if ((mnt_flags & MNT_LOCK_NOSUID) &&
+	    (clr_flags & MNT_NOSUID) && !(set_flags & MNT_NOSUID))
+		return -EPERM;
+	if ((mnt_flags & MNT_LOCK_NODEV) &&
+	    (clr_flags & MNT_NODEV) && !(set_flags & MNT_NODEV))
+		return -EPERM;
+	if ((mnt_flags & MNT_LOCK_NOEXEC) &&
+	    (clr_flags & MNT_NOEXEC) && !(set_flags & MNT_NOEXEC))
+		return -EPERM;
+	if ((mnt_flags & MNT_LOCK_ATIME) &&
+	    (clr_flags & (MNT_NOATIME | MNT_RELATIME)))
+		return -EPERM;
+
 	mnt_flags = (mnt_flags & ~clr_flags) | set_flags;
 	WRITE_ONCE(mnt->mnt.mnt_flags, mnt_flags);
+	return 0;
 }
 
 int ds_userns_idmap_binds_prepare(void)
@@ -371,6 +392,11 @@ long __arm64_sys_ds_mount_setattr(const struct pt_regs *regs)
 	if (!((attr.attr_set | attr.attr_clr) & MOUNT_ATTR_IDMAP))
 		return ds_userns_mount_setattr_original(regs);
 
+	if (flags & AT_RECURSIVE)
+		return -EINVAL;
+	if (attr.propagation)
+		return -EINVAL;
+
 	if (!capable(CAP_SYS_ADMIN))
 		return -EPERM;
 
@@ -420,21 +446,40 @@ long __arm64_sys_ds_mount_setattr(const struct pt_regs *regs)
 	}
 
 	mnt = real_mount(target.mnt);
-	err = ds_userns_can_idmap_mount(mnt, mnt_userns, mnt_idmap, 0);
-	if (err)
-		goto out_path;
 
 	/*
-	 * Install the real mnt_idmap (bumping its refcount for the mount) and
-	 * sync regular mount flags (e.g. rdonly/nosuid/nodev/noexec/atime) on
-	 * this unmounted anonymous clone. On umount, the native kernel calls
-	 * mnt_idmap_put() and frees the idmap.
+	 * Hold namespace_sem (write) and mount_lock (write seqlock) across
+	 * validation, mount-flag updates, and mnt_idmap installation (matching
+	 * fs/namespace.c:do_mount_setattr). This prevents races with
+	 * concurrent mount_setattr() or move_mount() on the anonymous clone.
 	 */
-	ds_sync_mount_attrs(mnt, &attr);
-	old_idmap = smp_load_acquire(&mnt->mnt.mnt_idmap);
-	smp_store_release(&mnt->mnt.mnt_idmap, mnt_idmap_get(mnt_idmap));
-	mnt_idmap_put(old_idmap);
+	down_write(&namespace_sem);
+	write_seqlock(&mount_lock);
+	err = ds_userns_can_idmap_mount(mnt, mnt_userns, mnt_idmap, 0);
+	if (err)
+		goto out_unlock;
+
+	old_idmap = READ_ONCE(mnt->mnt.mnt_idmap);
+	if (old_idmap && old_idmap != &nop_mnt_idmap) {
+		err = -EPERM;
+		goto out_unlock;
+	}
+
+	err = ds_sync_mount_attrs(mnt, &attr);
+	if (err)
+		goto out_unlock;
+
+	/*
+	 * old_idmap is verified to be NULL or &nop_mnt_idmap under the locks,
+	 * so no live allocated mnt_idmap is dropped here (no RCU UAF). On
+	 * umount, the native kernel calls mnt_idmap_put() and frees it.
+	 */
+	WRITE_ONCE(mnt->mnt.mnt_idmap, mnt_idmap_get(mnt_idmap));
 	err = 0;
+
+out_unlock:
+	write_sequnlock(&mount_lock);
+	up_write(&namespace_sem);
 
 out_path:
 	path_put(&target);

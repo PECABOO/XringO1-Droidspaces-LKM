@@ -735,6 +735,10 @@ static int write_hook(struct ds_hook *hook, bool restore)
 static int prepare_trampolines(void)
 {
 	unsigned int i, j;
+	unsigned int main_done = 0;
+#ifdef DS_USERNS_LIVE
+	unsigned int idmap_done = 0;
+#endif
 	int ret;
 
 	pr_info("activation stage: trampoline preparation (outside stop_machine)\n");
@@ -753,9 +757,11 @@ static int prepare_trampolines(void)
 			if (ret) {
 				pr_err("trampoline patch %s word %u failed: %d\n",
 				       h->name, j, ret);
+				main_done = i + 1;
 				goto rollback;
 			}
 		}
+		main_done = i + 1;
 	}
 #ifdef DS_USERNS_LIVE
 	if (idmap_hooks_active) {
@@ -774,9 +780,11 @@ static int prepare_trampolines(void)
 				if (ret) {
 					pr_err("idmap trampoline patch %s word %u failed: %d\n",
 					       h->name, j, ret);
+					idmap_done = i + 1;
 					goto rollback;
 				}
 			}
+			idmap_done = i + 1;
 		}
 	}
 #endif
@@ -784,7 +792,19 @@ static int prepare_trampolines(void)
 
 rollback:
 	/* No entry references a trampoline yet: put the BRK fill back. */
-	for (i++; i-- > 0;) {
+#ifdef DS_USERNS_LIVE
+	for (i = idmap_done; i-- > 0;) {
+		struct ds_hook *h = &idmap_hooks[i];
+
+		if (!h->original)
+			continue;
+		for (j = 0; j < 10; j++)
+			if (aarch64_insn_patch_text_nosync(&h->original[j], 0xd4200000))
+				pr_err("idmap trampoline rollback %s word %u failed\n",
+				       h->name, j);
+	}
+#endif
+	for (i = main_done; i-- > 0;) {
 		struct ds_hook *h = &hooks[i];
 
 		if (!h->original)

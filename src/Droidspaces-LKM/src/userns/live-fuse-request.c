@@ -282,7 +282,7 @@ int ds_userns_fuse_backing_open(struct fuse_conn *fc,
 	if (backing_sb->s_stack_depth >= fc->max_stack_depth)
 		goto out_fput;
 
-	fb = kmalloc(sizeof(struct fuse_backing), GFP_KERNEL);
+	fb = kzalloc(sizeof(struct fuse_backing), GFP_KERNEL);
 	res = -ENOMEM;
 	if (!fb)
 		goto out_fput;

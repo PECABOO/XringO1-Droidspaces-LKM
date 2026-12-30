@@ -139,7 +139,7 @@ diff -ruN Droidspaces-LKM-base/src/userns/live-fuse-request.c Droidspaces-LKM/sr
 +		if ((file->f_mode & FMODE_PATH) ||
 +		    !current->nsproxy ||
 +		    !current->nsproxy->mnt_ns ||
-+		    mnt->mnt_ns != current->nsproxy->mnt_ns) {
++		    READ_ONCE(mnt->mnt_ns) != current->nsproxy->mnt_ns) {
 +			res = -EPERM;
 +			goto out_fput;
 +		}
