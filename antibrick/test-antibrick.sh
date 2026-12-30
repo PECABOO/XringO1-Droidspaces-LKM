@@ -1074,7 +1074,7 @@ else
 fi
 
 CASE=userns-archive-contents
-ZIP=$ROOT/dist/xring-o1-droidspaces-userns-v35-v1.3.0-antibrick.zip
+ZIP=$ROOT/dist/xring-o1-droidspaces-userns-v35-v1.3.1-antibrick.zip
 if [ -f "$ZIP" ]; then
     ok
     expect_eq "$(unzip -l "$ZIP" | grep -c 'kernel/.*\.ko')" 5
@@ -1105,8 +1105,8 @@ fi
 # ---------------------------------------------------------------------------
 # 8. v1.3.0 formal release: T52 strict kCFI + T54 FUSE & idmapped_binds + T55
 # ---------------------------------------------------------------------------
-V130_KO_HASH=b886be52db1ab7429bf9e67ae543e4a9e6c3542e3e41dae684b27c88a8e76003
-V130_ZIP=$ROOT/dist/xring-o1-droidspaces-userns-v35-v1.3.0-antibrick.zip
+V130_KO_HASH=0a95d03a2160ade37a42faf1cba18e6a9bf171378803144e508e266cc3a210e7
+V130_ZIP=$ROOT/dist/xring-o1-droidspaces-userns-v35-v1.3.1-antibrick.zip
 V130_KO=$ROOT/modules/userns/kernel/droidspaces-ns-o1-fuse-pidref-v35-current.ko
 
 CASE=v130-payload-hash
@@ -1155,13 +1155,13 @@ fi
 
 CASE=v130-module-metadata
 PROP=$ROOT/modules/userns/module.prop
-check "version=v1.3.0-antibrick" grep -q '^version=v1\.3\.0-antibrick$' "$PROP"
+check "version=v1.3.1-antibrick" grep -q '^version=v1\.3\.1-antibrick$' "$PROP"
 check "module.prop documents the rstat NULL guards" grep -q 'css_rstat_flush' "$PROP"
 check "module.prop documents PIDFD_GET_USER_NAMESPACE" grep -q 'PIDFD_GET_USER_NAMESPACE' "$PROP"
 check "module.prop documents mode=standby" grep -q 'mode=standby' "$PROP"
 check "module.prop documents L0->L1 in-place promotion" grep -q '原地晋升' "$PROP"
 check "module.prop documents idmapped_binds" grep -q 'idmapped_binds' "$PROP"
-check "versionCode=1300" grep -q '^versionCode=1300$' "$PROP"
+check "versionCode=1310" grep -q '^versionCode=1310$' "$PROP"
 
 CASE=v130-formal-zip
 if [ -f "$V130_ZIP" ]; then
