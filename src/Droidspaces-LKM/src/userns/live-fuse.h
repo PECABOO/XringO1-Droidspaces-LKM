@@ -8,6 +8,7 @@ int ds_userns_fuse_ref_preflight(void);
 struct fs_parameter;
 struct fuse_req *ds_userns_fuse_get_req(struct mnt_idmap *, struct fuse_mount *, bool);
 ssize_t ds_userns_fuse_simple_request(struct mnt_idmap *, struct fuse_mount *, struct fuse_args *);
+extern bool ds_fuse_child_passthrough;
 int ds_userns_fuse_backing_open(struct fuse_conn *, struct fuse_backing_map *);
 int ds_userns_fuse_parse_param(struct fs_context *, struct fs_parameter *);
 int ds_userns_fuse_show_options(struct seq_file *, struct dentry *);

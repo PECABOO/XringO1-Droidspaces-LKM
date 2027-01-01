@@ -3,10 +3,28 @@
  * Copyright (C) 2001-2008 Miklos Szeredi <miklos@szeredi.hu>
  */
 #include "fs/fuse/fuse_i.h"
+#include "fs/mount.h"
 #include <linux/file.h>
+#include <linux/moduleparam.h>
+#include <linux/nsproxy.h>
 #include <linux/slab.h>
 #include <linux/user_namespace.h>
 #include "live-fuse.h"
+
+#ifndef FUSE_CTL_SUPER_MAGIC
+#define FUSE_CTL_SUPER_MAGIC 0x65735543
+#endif
+
+/*
+ * Host opt-in for FUSE_PASSTHROUGH in child user namespaces.
+ * Default false: behavior is identical to Wave 4A (FUSE_PASSTHROUGH is
+ * stripped from FUSE_INIT and ds_userns_fuse_backing_open() returns -EPERM
+ * for every child userns connection).
+ */
+bool ds_fuse_child_passthrough;
+module_param(ds_fuse_child_passthrough, bool, 0444);
+MODULE_PARM_DESC(ds_fuse_child_passthrough,
+		 "Allow opt-in FUSE_PASSTHROUGH in child userns with zero-TOCTOU backing_open checks");
 
 #include <linux/sched/signal.h>
 extern struct kmem_cache *fuse_req_cachep;
@@ -135,8 +153,12 @@ static void ds_fuse_init_reply(struct fuse_mount *fm, struct fuse_args *args,
 {
 	struct fuse_init_out *out = args->out_args[0].value;
 	u64 flags = out->flags | (u64)out->flags2 << 32;
+	u64 strip = FUSE_ALLOW_IDMAP;
 
-	flags &= ~(FUSE_ALLOW_IDMAP | FUSE_PASSTHROUGH);
+	if (!READ_ONCE(ds_fuse_child_passthrough))
+		strip |= FUSE_PASSTHROUGH;
+
+	flags &= ~strip;
 	out->flags = flags;
 	out->flags2 = flags >> 32;
 	process_init_reply(fm, args, error);
@@ -165,8 +187,12 @@ static void ds_fuse_queue_req(struct fuse_iqueue *fiq, struct fuse_req *req
 	if (args->opcode == FUSE_INIT) {
 		struct fuse_init_in *in = (void *)args->in_args[0].value;
 		u64 flags = in->flags | (u64)in->flags2 << 32;
+		u64 strip = FUSE_ALLOW_IDMAP;
 
-		flags &= ~(FUSE_ALLOW_IDMAP | FUSE_PASSTHROUGH);
+		if (!READ_ONCE(ds_fuse_child_passthrough))
+			strip |= FUSE_PASSTHROUGH;
+
+		flags &= ~strip;
 		in->flags = flags;
 		in->flags2 = flags >> 32;
 		args->end = ds_fuse_init_reply;
@@ -220,12 +246,24 @@ ssize_t ds_userns_fuse_simple_request(struct mnt_idmap *idmap,
 }
 
 /*
- * T54-FUSE-Guard: Android 6.18.21 #if 0'd out the !fc->passthrough and
- * !capable(CAP_SYS_ADMIN) checks in fs/fuse/backing.c:fuse_backing_open(),
- * allowing FUSE_DEV_IOC_BACKING_OPEN even when FUSE_PASSTHROUGH is stripped
- * from FUSE_INIT.  Fail closed (-EPERM) for every child userns connection;
- * preserve native backing-open semantics verbatim for init_user_ns (Android
- * MediaProvider / /storage/emulated/0).
+ * T54-1: Zero-TOCTOU opt-in FUSE_PASSTHROUGH guard for child userns.
+ * Android 6.18.21 #if 0'd out the !fc->passthrough and !capable(CAP_SYS_ADMIN)
+ * checks in fs/fuse/backing.c:fuse_backing_open(), allowing
+ * FUSE_DEV_IOC_BACKING_OPEN even when FUSE_PASSTHROUGH is stripped from
+ * FUSE_INIT.
+ *
+ * When ds_fuse_child_passthrough is false (default), fail closed (-EPERM)
+ * for every child userns connection (identical to Wave 4A).
+ * When ds_fuse_child_passthrough is true, validate child userns backing opens
+ * on a single fget_raw() reference (zero TOCTOU):
+ *  - fc->passthrough, ns_capable(fc_ns, CAP_SYS_ADMIN), and matching user_ns
+ *  - non-O_PATH fd contained in current->nsproxy->mnt_ns
+ *  - regular file, no FUSE-on-FUSE nesting (FUSE_SUPER_MAGIC /
+ *    FUSE_CTL_SUPER_MAGIC), and s_stack_depth < fc->max_stack_depth
+ *  - caller creds captured via prepare_creds() with NULL/OOM cleanup
+ *
+ * Native backing-open semantics are preserved verbatim for init_user_ns
+ * (Android MediaProvider / /storage/emulated/0).
  *
  * Hooked directly via HOOK() (no trampoline): fuse_backing_open() is only
  * direct-called from fuse_dev_ioctl_backing_open(), so it may lack a kCFI
@@ -258,13 +296,25 @@ static int ds_fuse_backing_id_alloc(struct fuse_conn *fc,
 int ds_userns_fuse_backing_open(struct fuse_conn *fc,
 				struct fuse_backing_map *map)
 {
+	struct user_namespace *fc_ns;
 	struct file *file;
 	struct super_block *backing_sb;
 	struct fuse_backing *fb;
+	bool is_child;
 	int res;
 
-	if (!fc || ds_fuse_normalize_user_ns(fc->user_ns) != &init_user_ns)
+	if (!fc)
 		return -EPERM;
+
+	fc_ns = ds_fuse_normalize_user_ns(fc->user_ns);
+	is_child = (fc_ns != &init_user_ns);
+	if (is_child) {
+		if (!READ_ONCE(ds_fuse_child_passthrough) ||
+		    !fc->passthrough ||
+		    !ns_capable(fc_ns, CAP_SYS_ADMIN) ||
+		    ds_fuse_normalize_user_ns(current_cred()->user_ns) != fc_ns)
+			return -EPERM;
+	}
 
 	if (map->flags || map->padding)
 		return -EINVAL;
@@ -273,11 +323,30 @@ int ds_userns_fuse_backing_open(struct fuse_conn *fc,
 	if (!file)
 		return -EBADF;
 
+	if (is_child) {
+		struct mount *mnt = real_mount(file->f_path.mnt);
+
+		if ((file->f_mode & FMODE_PATH) ||
+		    !current->nsproxy ||
+		    !current->nsproxy->mnt_ns ||
+		    READ_ONCE(mnt->mnt_ns) != current->nsproxy->mnt_ns) {
+			res = -EPERM;
+			goto out_fput;
+		}
+	}
+
 	res = d_is_dir(file->f_path.dentry) ? -EISDIR : -EINVAL;
 	if (!d_is_reg(file->f_path.dentry))
 		goto out_fput;
 
 	backing_sb = file_inode(file)->i_sb;
+	if (is_child &&
+	    (backing_sb->s_magic == FUSE_SUPER_MAGIC ||
+	     backing_sb->s_magic == FUSE_CTL_SUPER_MAGIC)) {
+		res = -ELOOP;
+		goto out_fput;
+	}
+
 	res = -ELOOP;
 	if (backing_sb->s_stack_depth >= fc->max_stack_depth)
 		goto out_fput;

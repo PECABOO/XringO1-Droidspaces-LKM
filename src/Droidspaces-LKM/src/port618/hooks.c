@@ -38,6 +38,7 @@ extern u32 ds_userns_mm_init_original[];
 extern u32 ds_userns_ns_ioctl_original[];
 extern u32 ds_userns_sk_getsockopt_original[];
 extern u32 ds_userns_fuse_get_tree_original[];
+extern u32 ds_userns_ovl_fill_super_original[];
 extern u32 ds_userns_fuse_conn_init_original[];
 extern u32 ds_userns_memfd_create_original[];
 extern long __arm64_sys_ds_reboot(const struct pt_regs *regs);
@@ -296,6 +297,7 @@ struct ds_hook {
 static struct ds_hook hooks[] = {
 #ifdef DS_USERNS_LIVE
 	HOOK_ORIGINAL("fuse_get_tree", ds_userns_fuse_get_tree, ds_userns_fuse_get_tree_original),
+	HOOK_ORIGINAL("ovl_fill_super", ds_userns_ovl_fill_super, ds_userns_ovl_fill_super_original),
 	HOOK_ORIGINAL("fuse_conn_init", ds_userns_fuse_conn_init_native,
 		ds_userns_fuse_conn_init_original),
 	HOOK_ORIGINAL("__fuse_simple_request", ds_userns_fuse_simple_request, ds_userns_fuse_simple_request_original),

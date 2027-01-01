@@ -2,8 +2,21 @@
 
 **Authors: PECABOO & @ayyy7128**
 
-记录玄戒 O1 Droidspaces 免刷 boot 内核模块工程从 `v1.2.0`（稳定档基线）到 `v1.2.9`（T55 启动优化增强档）的完整演进。
+记录玄戒 O1 Droidspaces 免刷 boot 内核模块工程从 `v1.2.0`（稳定档基线）到 `v1.3.2`（T54-1/T54-3 内置 opt-in 增强档）的完整演进。
 所有已封版版本均在真机（原厂 `boot_b`，`panic_on_oops=1` 不作弊）上验证；`v1.2.9-antibrick` 的 T55 真机 L0+L1 行为待协调者验证（本轮打包不触碰平板）。
+
+---
+
+## v1.3.2-antibrick（2026-01-02，T54-1 FUSE passthrough + T54-3 overlayfs userxattr 内置 opt-in 集成）
+
+**范围**：仅增强档（`src/Droidspaces-LKM/`、`antibrick/modules/userns/`、`antibrick/package-antibrick.py`、`antibrick/test-antibrick.sh`、文档与 `patches/optional/` 说明）；稳定档载荷与脚本零改动。已本地打包（未推送、未触碰平板）。
+
+- **T54-1 / T54-3 直接集成进主源码**：`patches/optional/t54-fuse-passthrough-optin.patch` 与 `t54-overlayfs-userxattr-optin.patch` 以 `-p1 --fuzz=0` 零 fuzz 应用于 `src/Droidspaces-LKM/`，新增 `src/userns/live-overlayfs.c` / `overlayfs-original.S` 与 `HOOK_ORIGINAL("ovl_fill_super", ...)`。
+  - **默认关闭、零运行时开销**：两个只读 bool 模块参数 `ds_fuse_child_passthrough`（`0444`）与 `ds_userns_overlayfs`（`0444`）均为 BSS 零初始化（`false`/`0`）；关闭时保持 `v1.3.1` 完全一致的 fail-closed 行为（子 userns `FUSE_PASSTHROUGH` 被剥离且 `backing_open` 返回 `-EPERM`；子 userns overlayfs 挂载返回 `-EOPNOTSUPP`）。
+  - **opt-in 接口**：`bin/ds-userns-on` 默认保持 `ds_userns_idmap_binds=1`、两个 T54 参数为 `0`，并新增 `--fuse-passthrough` / `--overlayfs` 与 `DS_FUSE_PASSTHROUGH=1` / `DS_USERNS_OVERLAYFS=1`（支持 0/1/true/false 归一化，非法值 fail-closed；`--help` 可用）；`service.sh` 的 L0 预检显式固定两参数为 `0`；`mode=standby` 下若请求 opt-in，`ds-userns-on` 先卸载零 hook 驻留载荷，再在哨兵 arm 后以 `activate=1` 携带请求参数重载（默认无 opt-in 仍走原地晋升）。
+- **版本与载荷**：`module.prop` 升级为 `version=v1.3.2-antibrick` / `versionCode=1320`；重建 `droidspaces_ns.ko`（GKI `6.18.21`、clang-21、严格 kCFI、PAC+BTI、`-ffixed-x18`、`-ffile-prefix-map`/`-fmacro-prefix-map`、`nice -n 19 -j4`），`strip-ko.sh` 后 691,152 B，SHA-256 `b3cb1735aa92b1cfe387c90bea7aba1c3194443f0097f56a82fd3c3452e64b9a`，`vermagic` 与 g1d099 参考逐字符一致；新增导入仅 `ovl_free_fs`、`ovl_xattr_handlers`（748→750）。
+- **离线门禁**：`verify-ko-gki618.sh`（新载荷 + 4 个伴随模块）全部 PASS（`this_module=0x680`、`got_relocs=0`、`weak_undef=0`、`typeids_in_code=0`、`crc_mismatch=0`、`missing_symvers=0`）；`audit-kcfi.py` 0 misaligned / 0 typeids_in_code；`audit-ko-relocs.sh` clean；`btf-ota-audit.py --baseline g284-vmlinux.btf --ko ...` `drifts=0`（`structs=27 fields=894 funcs=56`，`ovl_free_fs`/`ovl_xattr_handlers` 在 g284 BTF 中匹配）；隐私扫描 0 宿主机路径泄漏；单测 `test-preflight.sh`、`test-antibrick.sh`、`test-verify-ko-gki618.sh`、`test-t53-btf-engine.sh`、`test-strip-ko.sh`、`test-audit-ko-relocs.sh` 全部通过（详见 `V132-BUILD-REPORT.md`）。
+- **产物（本地）**：`xring-o1-droidspaces-userns-v35-v1.3.2-antibrick.zip`、`.zip.sha256` sidecar 与 `SHA256SUMS`（3 资产，未发布）。
 
 ---
 

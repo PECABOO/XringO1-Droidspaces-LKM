@@ -1,6 +1,6 @@
 **[English](README.en.md)** · **简体中文**
 
-# 玄戒 O1 Droidspaces 免刷 boot 内核模块（`v1.3.1-antibrick` / `stable-nouserns-v1.2.9`）
+# 玄戒 O1 Droidspaces 免刷 boot 内核模块（`v1.3.2-antibrick` / `stable-nouserns-v1.2.9`）
 
 **作者：PECABOO & @ayyy7128** · 适用设备：小米平板 7 Ultra（`jinghu` / 玄戒 O1）· Android 17 / GKI `6.18.21`
 
@@ -9,7 +9,7 @@
 >
 > - **内核严禁混刷**：KernelSU `android17-6.18` 的 **`kg5`（玄戒 `6.18.21`）** 与 **`kg6`（`6.18.65`）** 属于互不兼容的内核分支，**严格不可混刷/交叉加载**；本仓库模块只适用于下节列出的两条 `6.18.21` 内核版本，`uname -r` 必须逐字匹配，刷错轻则拒载、重则变砖。
 > - **前提与边界**：本项目面向已具备 KernelSU 环境的设备（含**锁 BL 临时 root** 方案），**免刷 `boot` / `init_boot`，不修改、不刷写任何分区**；全部模块脚本零 `reboot` / `svc power reboot` / `setprop ctl.restart`。
-> - **双级保护不等于零风险**：`v1.3.1-antibrick` 提供**双级保护**——`ds-preflight` 8 道预检闸门 + `ds-guard` 开机熔断哨兵——但均为尽力而为的工程缓解，**绝不承诺零风险或保证不变砖**。本项目涉及运行时 LKM 加载、inline hook / kprobe / kCFI 打桩与内核能力修改，仍可能导致永久变砖、无限重启、Kernel Panic / Oops / 冷复位、数据丢失、保修与 OTA 失效、支付/银行/DRM/反作弊类应用不可用及安全沙箱弱化。**严禁在主力机或存有未备份数据的设备上使用**；请先离线备份并确认具备救砖能力。
+> - **双级保护不等于零风险**：`v1.3.2-antibrick` 提供**双级保护**——`ds-preflight` 8 道预检闸门 + `ds-guard` 开机熔断哨兵——但均为尽力而为的工程缓解，**绝不承诺零风险或保证不变砖**。本项目涉及运行时 LKM 加载、inline hook / kprobe / kCFI 打桩与内核能力修改，仍可能导致永久变砖、无限重启、Kernel Panic / Oops / 冷复位、数据丢失、保修与 OTA 失效、支付/银行/DRM/反作弊类应用不可用及安全沙箱弱化。**严禁在主力机或存有未备份数据的设备上使用**；请先离线备份并确认具备救砖能力。
 > - **免责**：本项目为非官方社区研究与实验项目，与 Xiaomi / XRING / Google / Linux / KernelSU / Droidspaces / Anland 等厂商及项目无隶属、授权或背书关系；第三方提权方案、Anland 兼容包及外链均由第三方独立维护，本项目不作担保。全部源码、脚本、补丁与 Release 产物按 **AS IS** 提供，不附带任何明示或默示担保；使用、编译、刷入或参考本仓库任一内容即视为已知悉并自行承担全部风险与后果，不同意请立即停止并删除全部相关文件。仅限合法个人研究及自有设备测试，严禁违法或未授权用途。
 
 ## 1. 项目概览
@@ -33,7 +33,7 @@
 
 ## 2. 双档对比
 
-| 项目 | 稳定档 `xring_o1_droidspaces`（`stable-nouserns-v1.2.9`） | 增强档 `xring_o1_droidspaces_userns`（`v1.3.1-antibrick`） |
+| 项目 | 稳定档 `xring_o1_droidspaces`（`stable-nouserns-v1.2.9`） | 增强档 `xring_o1_droidspaces_userns`（`v1.3.2-antibrick`） |
 |---|---|---|
 | 定位 | 零 USER_NS、15 个内核 hook、开机自动加载，求稳 | USER_NS / PID / IPC 齐全，真机原厂 `boot` Droidspaces v7.6.0 **36/36 全绿**（含 `idmapped_binds`） |
 | 载荷 | 4 件套（`droid_lkm` + 3 辅助模块） | 5 件套（`droidspaces_ns` + 4 辅助模块） |
@@ -55,7 +55,9 @@
 3. **三态 `action.sh`**：未激活→激活；已激活→只报状态不重复加载；已熔断→只报原因与恢复命令。全部脚本零 `reboot`，由打包器与单测双重断言。
 4. **6 道门禁 fail-closed `ftun.ko` 防护（`bin/ds-ftun-guard`）**：小米原厂 `ftun.ko`（`tcp-ulp-ftun`）在动态 `net_namespace` 销毁时存在全局 `ftun_statistics` `__percpu` 指针 UAF / double-free 内核 panic 风险（且一旦开机后已产生动态 `net_namespace`，**严禁**强行 `rmmod ftun`）。双档均内置幂等 6 门禁 `bin/ds-ftun-guard`（逐项校验 `/proc/modules`、`refcnt=0`/无持有者、全局唯一 `init_net`、`slabinfo net_namespace 0/0`、`ftun_stat` 7 项全 0、无运行中容器，任一未过即拒绝卸载）：常驻 KernelSU 在 `post-fs-data.sh` 阶段非致命执行，**锁 BL 临时 root** 在 `service.sh` 入口同步执行（早于 LKM 加载与容器启动），日志写入 `/data/adb/xring-o1-ds-lkm/ftun-guard.log`，与 `u2604_mali_host` / `xring_o1_ftun_fix` 共存时完全幂等安全。
 
-关键内核修复（`patches/0001`–`0007`，可 `-p1 -F0` 零 fuzz 应用；另含 `patches/optional/` 可选补丁）：`0001` 双后端互斥保护；`0002` userns 退出与 IPC 断言；`0003` 手动加载脚本修正；**`0004` kCFI typeid 感知 16 字节 `adrp` 桩**；**`0005` `css_rstat_flush` / `css_rstat_updated` NULL 防护**；**`0006` `ds_pidfd_ioctl()` 放行 `PIDFD_GET_USER_NAMESPACE`**；**`0007` opt-in `idmapped_binds`（`MOUNT_ATTR_IDMAP` / `mnt_idmap`）**。
+关键内核修复（`patches/0001`–`0007`，可 `-p1 -F0` 零 fuzz 应用；`patches/optional/` 的 T54 参考补丁自 `v1.3.2` 起已直接内置进主源码并保持默认关闭，见 [`patches/optional/README.md`](patches/optional/README.md)）：`0001` 双后端互斥保护；`0002` userns 退出与 IPC 断言；`0003` 手动加载脚本修正；**`0004` kCFI typeid 感知 16 字节 `adrp` 桩**；**`0005` `css_rstat_flush` / `css_rstat_updated` NULL 防护**；**`0006` `ds_pidfd_ioctl()` 放行 `PIDFD_GET_USER_NAMESPACE`**；**`0007` opt-in `idmapped_binds`（`MOUNT_ATTR_IDMAP` / `mnt_idmap`）**。
+
+**v1.3.2-antibrick 更新要点**：将已验证的 **T54-1**（子 userns `FUSE_PASSTHROUGH` opt-in，`ds_fuse_child_passthrough`）与 **T54-3**（子 userns 原生 overlayfs 仅 `userxattr` opt-in，`ds_userns_overlayfs`）直接集成进主模块 `src/Droidspaces-LKM/`（`--fuzz=0`）；两个模块参数均为只读 bool（`0444`）且默认 `false`/`0`——默认激活保持 `ds_userns_idmap_binds=1`、`ds_fuse_child_passthrough=0`、`ds_userns_overlayfs=0`，禁用时行为与 `v1.3.1` 一致且零运行时开销；`bin/ds-userns-on` 新增 `--fuse-passthrough` / `--overlayfs` 与 `DS_FUSE_PASSTHROUGH=1` / `DS_USERNS_OVERLAYFS=1` 显式 opt-in（`mode=standby` 下会先卸载零 hook 驻留载荷再以 `activate=1` 重载）；严格 kCFI 未新增任何豁免，新增导入 `ovl_free_fs` / `ovl_xattr_handlers` 与 g284 BTF 对账 0 漂移；全部离线门禁与单元测试通过。
 
 **v1.3.1-antibrick 更新要点**：基于 `v1.3.0` 修复 P0/P1/P2 内核审计缺陷——`live-idmap-binds.c` 补齐 `namespace_sem` + `mount_lock` 写锁与 `MNT_LOCK_*` / 非 `nop_mnt_idmap` 防护（消除并发竞态、引用计数泄漏与 RCU UAF）；`live-fuse-request.c` 改用 `kzalloc` 分配 `struct fuse_backing`；`port618/hooks.c` 拆分 `prepare_trampolines()` 回滚计数器；重新基线化 T54 可选 `FUSE_PASSTHROUGH` 与 `overlayfs` 补丁（默认关闭，0 fuzz / 0 offset，后置校验失败改为直接返回 `-EPERM` 安全卸载）。
 
@@ -78,15 +80,18 @@
 
 1. 确认 KernelSU 已就位，`uname -r` 与第 1 节内核串逐字匹配；
 2. 若已装另一档模块，**先禁用/卸载**（单后端互斥；稳定档覆盖升级可直接安装，开机时 Gate 7 把关）；
-3. KernelSU 管理器 →「模块」→「从本地安装」选择 Release ZIP：增强档 `xring-o1-droidspaces-userns-v35-v1.3.1-antibrick.zip`（本次 Release 仅发布此主包），稳定档仍沿用 `v1.2.9`。安装期只校验、**不加载任何模块**；
+3. KernelSU 管理器 →「模块」→「从本地安装」选择 Release ZIP：增强档 `xring-o1-droidspaces-userns-v35-v1.3.2-antibrick.zip`（本次 Release 仅发布此主包），稳定档仍沿用 `v1.2.9`。安装期只校验、**不加载任何模块**；
 4. 按 KernelSU 要求**重启一次**（由 KernelSU 发起，非模块脚本）；
 5. **增强档激活**：管理器点「运行」（或 `sh $M/action.sh` / `sh $M/bin/ds-userns-on`，`M=/data/adb/modules/xring_o1_droidspaces_userns`）；稳定档开机自动加载，无需手动激活。可选：安装后执行 `printf 'standby\n' > $M/mode`，开机 L0 预检后保留零 hook 载荷驻留，点「运行」时原地晋升 L1（默认仍为 `mode=l0`）。
+   - **T54-1/T54-3 显式 opt-in（默认关闭）**：`sh $M/bin/ds-userns-on --fuse-passthrough`（`ds_fuse_child_passthrough=1`）、`sh $M/bin/ds-userns-on --overlayfs`（`ds_userns_overlayfs=1`），或 `DS_FUSE_PASSTHROUGH=1 DS_USERNS_OVERLAYFS=1 sh $M/bin/ds-userns-on`；不带参数时保持 `ds_userns_idmap_binds=1`、两个 T54 参数均为 `0`。`/sys/module/droidspaces_ns/parameters/` 可只读查看三个 `0444` 参数。
 
 ```sh
 su
 M=/data/adb/modules/xring_o1_droidspaces_userns
 sh $M/action.sh            # 三态入口
 sh $M/bin/ds-userns-on     # 仅激活
+sh $M/bin/ds-userns-on --fuse-passthrough  # 可选：T54-1 FUSE passthrough
+sh $M/bin/ds-userns-on --overlayfs         # 可选：T54-3 userxattr-only overlayfs
 sh $M/bin/ds-guard status  # 哨兵/熔断/模块驻留状态
 sh $M/bin/ds-guard reset   # 熔断后恢复
 dmesg | grep 'rstat guard' # 验证 rstat 拦截计数
@@ -103,14 +108,14 @@ dmesg | grep 'rstat guard' # 验证 rstat 拦截计数
 
 ## 5. 产物、构建与测试
 
-预编译 `.zip` / `.ko` **不进入 git**，统一发布于 GitHub Releases。本次 `v1.3.1-antibrick` Release **仅发布主包**：
+预编译 `.zip` / `.ko` **不进入 git**，统一发布于 GitHub Releases。本次 `v1.3.2-antibrick` Release **仅发布主包**：
 
 | 资产 | SHA-256 |
 |---|---|
-| `xring-o1-droidspaces-userns-v35-v1.3.1-antibrick.zip` | `a53fd4a68256ae39ced0b5436016c998e06a95113e295542f2c8d511f4f353cf` |
+| `xring-o1-droidspaces-userns-v35-v1.3.2-antibrick.zip` | `63c84bc1fbf3f0c892fe15e07ce9ea14153809cecb66c46e0d29087981873e2d` |
 
 - **源码与构建**：完整 `GPL-2.0` 源码树在 `src/`（`Droidspaces-LKM/`、`droid_lkm/`、`jinghu-*`、`build-inputs/`、`tools/`）；构建命令、ABI / kCFI / BTF / 路径零泄漏检查见 [`docs/BUILD-FROM-SOURCE.md`](docs/BUILD-FROM-SOURCE.md)。
-- **测试门禁**：`test-preflight.sh` **87/87**；`test-antibrick.sh` 全量载荷+ZIP 模式 **390 passed / 4 skipped / 0 failed**（SKIP 为历史归档包不在场；补齐历史归档后 **398 passed / 0 skipped / 0 failed**）；`scripts/tests/test-verify-ko-gki618.sh` **16 passed / 0 skipped / 0 failed**（预置 6 模块真实 `.ko` 冒烟；未预置时 15 passed / 1 skipped / 0 failed），并对全部 6 个模块通过 `verify-ko-gki618.sh` **6/6**。
+- **测试门禁**：`test-preflight.sh` **87/87**；`test-antibrick.sh` 全量载荷+ZIP 模式 **438 passed / 7 skipped / 0 failed**（SKIP 为 4 个历史 Release 归档与 3 处外部原始 LKM 源码树不在场）；`scripts/tests/test-verify-ko-gki618.sh` **16 passed / 0 skipped / 0 failed**（预置 6 模块真实 `.ko` 冒烟；未预置时 15 passed / 1 skipped / 0 failed）；`test-t53-btf-engine.sh` **22 passed / 1 skipped / 0 failed**；`test-strip-ko.sh` **15/15**；`test-audit-ko-relocs.sh` **13/13**；并对全部 6 个模块通过 `verify-ko-gki618.sh` **6/6**。
 
 ## 6. 致谢 / Acknowledgements
 
@@ -137,7 +142,7 @@ dmesg | grep 'rstat guard' # 验证 rstat 拦截计数
 ├── LICENSES.md                     # 分目录许可证与归属矩阵
 ├── THIRD-PARTY-LICENSES.md         # 第三方组件许可证与完整上游归属
 ├── SOURCE-PROVENANCE.md            # 源码溯源
-├── patches/                        # 0001–0007 上游回馈补丁 + optional/ (T54)
+├── patches/                        # 0001–0007 上游回馈补丁 + optional/ (T54 参考补丁，v1.3.2 已内置为默认关闭 opt-in)
 ├── scripts/                        # verify-ko-gki618.sh、EXTENDED_MODVERSIONS 门禁、gki-sdk/(MIT)、tests/
 ├── antibrick/                      # ds-preflight(C)、KernelSU 模块脚本/WebUI、打包器与测试
 ├── src/                            # 完整 GPL-2.0 内核模块源码与可复现构建脚本

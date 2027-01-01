@@ -25,7 +25,7 @@ check_hash() {
     actual=$(ds_sha256 "$MODPATH/$1")
     [ "$actual" = "$2" ] || abort "! $1 校验失败。"
 }
-check_hash kernel/droidspaces-ns-o1-fuse-pidref-v35-current.ko 0a95d03a2160ade37a42faf1cba18e6a9bf171378803144e508e266cc3a210e7
+check_hash kernel/droidspaces-ns-o1-fuse-pidref-v35-current.ko b3cb1735aa92b1cfe387c90bea7aba1c3194443f0097f56a82fd3c3452e64b9a
 check_hash kernel/ds_xt_addrtype-kallrecon-g284-diag.ko 7d1be40a10ee3b8b4596d573cb8dd298c1bdcb9eee16d5e5f83e55dfa72872e7
 check_hash kernel/ds_ip6table_nat.ko 92ce24b7340bbd89f4a9e64883580c7ad5fc89076b97b9c04aa417dc53ce0d70
 check_hash kernel/ds_devtmpfs.ko f589f68ce12673d61af0b8d21d1a8e364a0d26bc3d267fa139c8468f980011d0
@@ -65,7 +65,7 @@ ui_print '- 载荷：5 个 .ko（USER_NS v35 + ds_xt_addrtype + ds_ip6table_nat 
 ui_print '- 正在执行安装前预检（不会加载任何内核模块）……'
 if "$MODPATH/bin/ds-preflight" --root "${DS_ROOT:-}" --config "$MODPATH/etc/preflight.conf" --no-backend-check \
     --payload "$MODPATH/kernel/droidspaces-ns-o1-fuse-pidref-v35-current.ko" \
-    --payload-sha256 0a95d03a2160ade37a42faf1cba18e6a9bf171378803144e508e266cc3a210e7 \
+    --payload-sha256 b3cb1735aa92b1cfe387c90bea7aba1c3194443f0097f56a82fd3c3452e64b9a \
     >"$MODPATH/preflight.log" 2>&1; then
     ui_print '- 预检通过：安装期闸门全部放行。'
 else
@@ -78,6 +78,7 @@ ui_print '- 默认 mode=l0：开机 boot_completed 后做一次 L0 预检（acti
 ui_print '- 可选 mode=standby：L0 预检后保留载荷驻留（零 hook、可 rmmod），点「运行」时原地晋升 L1，免二次 KallRecon 扫描。'
 ui_print '- 不会自动激活 USER_NS；在 KernelSU 模块列表点「运行」即可一键激活（action.sh）。'
 ui_print '- 也可以手动执行 bin/ds-userns-on（会一次载入全部 5 个模块）。'
+ui_print '- v1.3.2 opt-in：默认 ds_fuse_child_passthrough=0、ds_userns_overlayfs=0（零运行时开销）；激活时可加 --fuse-passthrough / --overlayfs 或设置 DS_FUSE_PASSTHROUGH=1 / DS_USERNS_OVERLAYFS=1 显式启用。'
 ui_print '- v1.2.6 已在内核层原生放行 PIDFD_GET_USER_NAMESPACE（根治 systemd 259 233/RUNTIME_DIRECTORY）；bin/ds-fix-container-systemd 保留作回退/旧容器 --revert 工具。'
 ui_print '- 激活前：稳定档 xring_o1_droidspaces 若已安装必须禁用（未安装则直接放行）。'
 ui_print '- 注意 ds_devtmpfs 为 [permanent]，载入后只能靠重启卸载。'

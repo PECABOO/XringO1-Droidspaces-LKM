@@ -21,7 +21,7 @@
 MODDIR=${0%/*}
 . "$MODDIR/common.sh"
 
-USERNS_HASH=0a95d03a2160ade37a42faf1cba18e6a9bf171378803144e508e266cc3a210e7
+USERNS_HASH=b3cb1735aa92b1cfe387c90bea7aba1c3194443f0097f56a82fd3c3452e64b9a
 ADDRTYPE_HASH=7d1be40a10ee3b8b4596d573cb8dd298c1bdcb9eee16d5e5f83e55dfa72872e7
 PREFLIGHT=$MODDIR/bin/ds-preflight
 CONF=$MODDIR/etc/preflight.conf
@@ -155,9 +155,14 @@ ds_guard_bump armed_seq || {
 sync
 
 IDMAP_BINDS=${ds_userns_idmap_binds:-1}
-ds_log "userns service: loading USER_NS payload with activate=0 userns_device_test=1 ds_userns_idmap_binds=${IDMAP_BINDS}"
+# The boot-time L0 preflight always uses the safe opt-in defaults: T54-1 FUSE
+# passthrough and T54-3 child-userns overlayfs stay off (0) with zero runtime
+# overhead.  ds-userns-on passes 1 explicitly when the operator opts in at
+# activation time (in mode=standby it unloads this hook-free L0 payload first).
+ds_log "userns service: loading USER_NS payload with activate=0 userns_device_test=1 ds_userns_idmap_binds=${IDMAP_BINDS} ds_fuse_child_passthrough=0 ds_userns_overlayfs=0"
 "$KSUD" insmod "$MODDIR/kernel/droidspaces-ns-o1-fuse-pidref-v35-current.ko" \
-    activate=0 userns_device_test=1 "ds_userns_idmap_binds=${IDMAP_BINDS}" >>"$LOG" 2>&1
+    activate=0 userns_device_test=1 "ds_userns_idmap_binds=${IDMAP_BINDS}" \
+    ds_fuse_child_passthrough=0 ds_userns_overlayfs=0 >>"$LOG" 2>&1
 load_rc=$?
 
 if [ "$load_rc" -ne 0 ] || ! ds_is_loaded droidspaces_ns; then

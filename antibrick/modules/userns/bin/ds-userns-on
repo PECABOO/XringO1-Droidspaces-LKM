@@ -24,6 +24,21 @@
 #   other     failed / legacy payload: it has no hooks installed, so unload
 #             it first, then take the traditional path.
 #
+# Opt-in T54 module parameters (both default 0 = zero runtime overhead):
+#
+#   --fuse-passthrough / DS_FUSE_PASSTHROUGH=1
+#             ds_fuse_child_passthrough=1 (T54-1: FUSE_PASSTHROUGH in child
+#             userns with zero-TOCTOU backing_open validation).
+#   --overlayfs / DS_USERNS_OVERLAYFS=1
+#             ds_userns_overlayfs=1 (T54-3: userxattr-only native overlayfs
+#             mounts in child userns).
+#
+# Default activation keeps ds_userns_idmap_binds=1 and passes both new
+# parameters as 0.  When mode=standby left a hook-free payload resident and an
+# opt-in parameter is requested, its 0444 module parameters cannot be changed
+# in place: the standby payload is unloaded and reloaded with activate=1 and
+# the requested parameters (the sentinel is still armed only after preflight).
+#
 # The four companion payloads are then loaded in the order that was verified
 # on the stock boot_b + v35 device (see the M2 report, section 11):
 #
@@ -48,7 +63,7 @@ MODDIR=$(cd -- "${0%/*}/.." 2>/dev/null && pwd)
 [ -n "$MODDIR" ] || MODDIR=${0%/*}/..
 . "$MODDIR/common.sh"
 
-USERNS_HASH=0a95d03a2160ade37a42faf1cba18e6a9bf171378803144e508e266cc3a210e7
+USERNS_HASH=b3cb1735aa92b1cfe387c90bea7aba1c3194443f0097f56a82fd3c3452e64b9a
 ADDRTYPE_HASH=7d1be40a10ee3b8b4596d573cb8dd298c1bdcb9eee16d5e5f83e55dfa72872e7
 IP6NAT_HASH=92ce24b7340bbd89f4a9e64883580c7ad5fc89076b97b9c04aa417dc53ce0d70
 DEVTMPFS_HASH=f589f68ce12673d61af0b8d21d1a8e364a0d26bc3d267fa139c8468f980011d0
@@ -68,6 +83,66 @@ say() {
     echo "ds-userns-on: $*"
     ds_log "ds-userns-on: $*"
 }
+
+usage() {
+    cat <<'EOF'
+Usage: ds-userns-on [--fuse-passthrough] [--overlayfs] [-h|--help]
+
+Activate the USER_NS tier (droidspaces_ns + four companion payloads).
+
+Safe default module parameters:
+  ds_userns_idmap_binds=1  ds_fuse_child_passthrough=0  ds_userns_overlayfs=0
+
+Opt-in flags (both default off, zero runtime overhead when disabled):
+  --fuse-passthrough   set ds_fuse_child_passthrough=1 (T54-1 FUSE passthrough)
+  --overlayfs          set ds_userns_overlayfs=1 (T54-3 userxattr-only overlayfs)
+
+Environment equivalents:
+  DS_FUSE_PASSTHROUGH=1  DS_USERNS_OVERLAYFS=1
+EOF
+}
+
+normalize_bool() {
+    case "$1" in
+    1 | [Yy] | [Yy][Ee][Ss] | [Tt][Rr][Uu][Ee] | [Oo][Nn])
+        printf '1\n'
+        ;;
+    0 | [Nn] | [Nn][Oo] | [Ff][Aa][Ll][Ss][Ee] | [Oo][Ff][Ff] | '')
+        printf '0\n'
+        ;;
+    *)
+        return 1
+        ;;
+    esac
+}
+
+FUSE_PASSTHROUGH=${DS_FUSE_PASSTHROUGH:-${ds_fuse_child_passthrough:-0}}
+USERNS_OVERLAYFS=${DS_USERNS_OVERLAYFS:-${ds_userns_overlayfs:-0}}
+for _arg in "$@"; do
+    case "$_arg" in
+    --fuse-passthrough)
+        FUSE_PASSTHROUGH=1
+        ;;
+    --overlayfs)
+        USERNS_OVERLAYFS=1
+        ;;
+    -h | --help)
+        usage
+        exit 0
+        ;;
+    *)
+        usage >&2
+        die "unknown argument: $_arg"
+        ;;
+    esac
+done
+
+_raw_fuse=${FUSE_PASSTHROUGH}
+FUSE_PASSTHROUGH=$(normalize_bool "$_raw_fuse") ||
+    die "invalid DS_FUSE_PASSTHROUGH value '${_raw_fuse}'; expected 0 or 1"
+_raw_overlayfs=${USERNS_OVERLAYFS}
+USERNS_OVERLAYFS=$(normalize_bool "$_raw_overlayfs") ||
+    die "invalid DS_USERNS_OVERLAYFS value '${_raw_overlayfs}'; expected 0 or 1"
 
 # DS_ALLOW_NONROOT exists only for the PC simulation in test-antibrick.sh;
 # it is never set on a device.
@@ -128,6 +203,17 @@ say 'running ds-preflight'
     --payload "$MODDIR/kernel/droidspaces-ns-o1-fuse-pidref-v35-current.ko" \
     --payload-sha256 "$USERNS_HASH" || die 'ds-preflight refused the activation'
 
+# A standby payload carries the L0 load-time parameters (all defaults).  If an
+# opt-in T54 feature was requested, unload the hook-free L0 payload first and
+# fall through to the traditional activate=1 path with the requested params.
+if [ "$NS_STATE" = standby ] &&
+    { [ "$FUSE_PASSTHROUGH" = 1 ] || [ "$USERNS_OVERLAYFS" = 1 ]; }; then
+    say "opt-in parameters requested; unloading the hook-free standby payload before activate=1"
+    ds_ns_rmmod ||
+        die 'standby payload could not be unloaded to apply opt-in parameters'
+    NS_STATE=absent
+fi
+
 ds_guard_bump armed_seq || die 'cannot arm the sentinel'
 sync
 
@@ -163,9 +249,12 @@ if [ "$NS_STATE" = standby ]; then
     say "USER_NS payload promoted to L1 in place (state=$_ns_state, module pinned, refcount=$_ns_ref)"
 else
     IDMAP_BINDS=${ds_userns_idmap_binds:-1}
-    load_one "USER_NS payload (activate=1 userns_device_test=1 ds_userns_idmap_binds=${IDMAP_BINDS})" \
+    say "USER_NS module params: ds_userns_idmap_binds=${IDMAP_BINDS} ds_fuse_child_passthrough=${FUSE_PASSTHROUGH} ds_userns_overlayfs=${USERNS_OVERLAYFS}"
+    load_one "USER_NS payload (activate=1 userns_device_test=1 ds_userns_idmap_binds=${IDMAP_BINDS} ds_fuse_child_passthrough=${FUSE_PASSTHROUGH} ds_userns_overlayfs=${USERNS_OVERLAYFS})" \
         "$MODDIR/kernel/droidspaces-ns-o1-fuse-pidref-v35-current.ko" droidspaces_ns \
-        activate=1 userns_device_test=1 "ds_userns_idmap_binds=${IDMAP_BINDS}" ||
+        activate=1 userns_device_test=1 "ds_userns_idmap_binds=${IDMAP_BINDS}" \
+        "ds_fuse_child_passthrough=${FUSE_PASSTHROUGH}" \
+        "ds_userns_overlayfs=${USERNS_OVERLAYFS}" ||
         die 'USER_NS payload failed to load; sentinel stays armed'
 fi
 

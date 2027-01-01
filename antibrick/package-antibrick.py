@@ -41,11 +41,11 @@ STABLE = {
 
 USERNS = {
     "dir": MODULES / "userns",
-    "zip": "xring-o1-droidspaces-userns-v35-v1.3.1-antibrick.zip",
+    "zip": "xring-o1-droidspaces-userns-v35-v1.3.2-antibrick.zip",
     "id": "xring_o1_droidspaces_userns",
     "payloads": {
         "droidspaces-ns-o1-fuse-pidref-v35-current.ko":
-            "0a95d03a2160ade37a42faf1cba18e6a9bf171378803144e508e266cc3a210e7",
+            "b3cb1735aa92b1cfe387c90bea7aba1c3194443f0097f56a82fd3c3452e64b9a",
         "ds_xt_addrtype-kallrecon-g284-diag.ko":
             "7d1be40a10ee3b8b4596d573cb8dd298c1bdcb9eee16d5e5f83e55dfa72872e7",
         "ds_ip6table_nat.ko":
@@ -57,7 +57,7 @@ USERNS = {
     },
     # droid_lkm is the stable tier's own payload and must never appear here.
     "forbidden_payloads": ("droid_lkm.ko",),
-    "version": ("v1.3.1-antibrick", 1310),
+    "version": ("v1.3.2-antibrick", 1320),
 }
 
 # Load order verified on the stock boot_b + v35 device (M2 report, section 11).
@@ -215,11 +215,22 @@ def check_userns(mod: dict) -> None:
                    "rmmod", "armed_seq", "ok_seq"):
         if needle not in svc:
             fail(f"userns:service.sh: missing '{needle}'")
+    for needle in ("ds_fuse_child_passthrough=0", "ds_userns_overlayfs=0"):
+        if needle not in svc:
+            fail(f"userns:service.sh: L0 load must keep safe opt-in default '{needle}'")
     cli = (mod["dir"] / "bin" / "ds-userns-on").read_text(encoding="utf-8")
     for needle in ("insmod", "activate=1", "armed_seq", "ok_seq", "sync",
                    "ds-preflight", "disable"):
         if needle not in cli:
             fail(f"userns:ds-userns-on: missing '{needle}'")
+    # v1.3.2: T54-1/T54-3 are built-in opt-in module parameters.  Default
+    # activation must keep them explicitly off, and the CLI must expose both
+    # flags and environment equivalents.
+    for needle in ("--fuse-passthrough", "--overlayfs",
+                   "DS_FUSE_PASSTHROUGH", "DS_USERNS_OVERLAYFS",
+                   "ds_fuse_child_passthrough=0", "ds_userns_overlayfs=0"):
+        if needle not in cli:
+            fail(f"userns:ds-userns-on: missing v1.3.2 opt-in interface '{needle}'")
 
     # v1.2.1: all five payloads are loaded, in the audited order.
     positions = []

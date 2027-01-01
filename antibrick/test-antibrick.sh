@@ -15,9 +15,9 @@
 #   6d. userns L0 standby      -> activate=0 stays resident; ds-userns-on
 #                               promotes it in place (no second insmod);
 #                               kernel rejection / legacy / failed fall back
-#   6d. userns L0 standby      -> activate=0 stays resident; ds-userns-on
-#                               promotes it in place (no second insmod),
-#                               kernel rejection / legacy / failed fall back
+#   6e. T54-1/T54-3 opt-in     -> ds-userns-on keeps ds_fuse_child_passthrough=0
+#                               and ds_userns_overlayfs=0 by default; flags /
+#                               env vars pass 1; standby reloads on opt-in
 #
 # SPDX-License-Identifier: GPL-2.0-only
 set -u
@@ -362,6 +362,7 @@ stage_module userns
 run_script "$MOD/service.sh" >"$WORK/11.out" 2>&1
 expect_eq "$?" 0
 check "L0 load used activate=0" grep -q 'activate=0 userns_device_test=1' "$MOD/load.log"
+check "L0 load pins T54-1/T54-3 defaults to 0" grep -q 'ds_fuse_child_passthrough=0 ds_userns_overlayfs=0' "$MOD/load.log"
 check "payload unloaded again" test ! -s "$MOCK/proc/modules"
 expect_eq "$(seq_of armed_seq)" 1
 expect_eq "$(seq_of ok_seq)" 1
@@ -398,6 +399,10 @@ for m in droidspaces_ns ds_xt_addrtype ds_ip6table_nat ds_devtmpfs ds_macvlan; d
     check "$m resident" grep -q "^$m " "$MOCK/proc/modules"
 done
 check "activation used activate=1" grep -q 'activate=1 userns_device_test=1' "$MOD/load.log"
+check "default activation keeps ds_userns_idmap_binds=1" grep -q 'ds_userns_idmap_binds=1' "$MOD/load.log"
+check "default activation pins ds_fuse_child_passthrough=0" grep -q 'ds_fuse_child_passthrough=0' "$MOD/load.log"
+check "default activation pins ds_userns_overlayfs=0" grep -q 'ds_userns_overlayfs=0' "$MOD/load.log"
+check "default activation enables neither opt-in" bash -c "! grep -qE 'ds_fuse_child_passthrough=1|ds_userns_overlayfs=1' '$MOD/load.log'"
 check "devtmpfs loaded with watch_devices=1" grep -q 'ds_devtmpfs.ko watch_devices=1' "$MOD/load.log"
 expect_eq "$(seq_of armed_seq)" 1
 expect_eq "$(seq_of ok_seq)" 1
@@ -631,6 +636,138 @@ check "only common.sh writes the sysfs parameter" bash -c \
 check "the shipped mode default stays l0" test "$(cat "$ROOT/modules/userns/mode")" = l0
 check "customize.sh still ships mode=l0" \
     grep -qF "printf 'l0\\n' >\"\$MODPATH/mode\"" "$ROOT/modules/userns/customize.sh"
+
+# ---------------------------------------------------------------------------
+# 6e. v1.3.2: T54-1/T54-3 built-in opt-in module parameters (default off)
+#
+# ds_fuse_child_passthrough and ds_userns_overlayfs are bool module
+# parameters (0444) defaulting to false via BSS zero-initialization.  Default
+# activation must keep both at 0 and ds_userns_idmap_binds at 1; operators
+# can opt in with --fuse-passthrough / --overlayfs or the DS_* env vars.
+# ---------------------------------------------------------------------------
+CASE=t54-optin-source-defaults
+T54_SRC=$REPO/src/Droidspaces-LKM
+check "T54-1 ds_fuse_child_passthrough is a default-false bool" \
+    grep -q '^bool ds_fuse_child_passthrough;' "$T54_SRC/src/userns/live-fuse-request.c"
+check "T54-1 module_param is bool 0444" \
+    grep -q '^module_param(ds_fuse_child_passthrough, bool, 0444);' \
+        "$T54_SRC/src/userns/live-fuse-request.c"
+check "T54-1 strips FUSE_PASSTHROUGH only when disabled" \
+    grep -q 'if (!READ_ONCE(ds_fuse_child_passthrough))' \
+        "$T54_SRC/src/userns/live-fuse-request.c"
+check "T54-1 child backing_open fails closed when disabled" \
+    grep -q '!READ_ONCE(ds_fuse_child_passthrough)' \
+        "$T54_SRC/src/userns/live-fuse-request.c"
+check "T54-3 ds_userns_overlayfs is a default-false bool" \
+    grep -q '^bool ds_userns_overlayfs;$' "$T54_SRC/src/userns/live-overlayfs.c"
+check "T54-3 module_param is bool 0444" \
+    grep -q '^module_param(ds_userns_overlayfs, bool, 0444);$' \
+        "$T54_SRC/src/userns/live-overlayfs.c"
+check "T54-3 live-overlayfs.o is in the Makefile" \
+    grep -q 'src/userns/live-overlayfs.o' "$T54_SRC/Makefile"
+check "T54-3 overlayfs-original.S is in the Makefile" \
+    grep -q 'src/userns/overlayfs-original.o' "$T54_SRC/Makefile"
+check "T54-3 ovl_fill_super hook is registered" \
+    grep -q 'HOOK_ORIGINAL("ovl_fill_super", ds_userns_ovl_fill_super' \
+        "$T54_SRC/src/port618/hooks.c"
+check "T54-3 child-userns mount gate calls overlayfs check" \
+    grep -q 'ds_userns_overlayfs_check_mount(current_user_ns())' \
+        "$T54_SRC/src/userns/live-fs-context.c"
+check "T54-3 fails closed when disabled" \
+    grep -q 'if (!READ_ONCE(ds_userns_overlayfs))' \
+        "$T54_SRC/src/userns/live-overlayfs.c"
+
+CASE=t54-optin-help-and-bad-args
+new_mock
+stage_module userns
+rm -rf "$MOCK/data/adb/modules/xring_o1_droidspaces"
+run_script "$MOD/bin/ds-userns-on" --help >"$WORK/t54_help.out" 2>&1
+expect_eq "$?" 0
+check "--help prints usage" grep -q 'Usage: ds-userns-on' "$WORK/t54_help.out"
+check "--help documents both opt-in flags" \
+    bash -c "grep -q -- '--fuse-passthrough' '$WORK/t54_help.out' && grep -q -- '--overlayfs' '$WORK/t54_help.out'"
+check "--help loads nothing" test ! -s "$MOCK/proc/modules"
+check "--help leaves the sentinel untouched" \
+    bash -c "[ ! -f '$MOCK/data/adb/ds_guard/armed_seq' ] || [ \"\$(cat '$MOCK/data/adb/ds_guard/armed_seq')\" = 0 ]"
+run_script "$MOD/bin/ds-userns-on" --not-a-flag >"$WORK/t54_badflag.out" 2>&1
+rc=$?
+check "unknown flag is rejected" test "$rc" -ne 0
+check "unknown flag names the argument" grep -q 'unknown argument: --not-a-flag' "$WORK/t54_badflag.out"
+check "unknown flag loads nothing" test ! -s "$MOCK/proc/modules"
+check "unknown flag leaves the sentinel untouched" \
+    bash -c "[ ! -f '$MOCK/data/adb/ds_guard/armed_seq' ] || [ \"\$(cat '$MOCK/data/adb/ds_guard/armed_seq')\" = 0 ]"
+DS_FUSE_PASSTHROUGH=perhaps run_script "$MOD/bin/ds-userns-on" >"$WORK/t54_badenv.out" 2>&1
+rc=$?
+check "invalid DS_FUSE_PASSTHROUGH is rejected" test "$rc" -ne 0
+check "invalid env error names the variable" \
+    grep -q 'invalid DS_FUSE_PASSTHROUGH value' "$WORK/t54_badenv.out"
+check "invalid env loads nothing" test ! -s "$MOCK/proc/modules"
+
+CASE=t54-optin-flags
+new_mock
+stage_module userns
+rm -rf "$MOCK/data/adb/modules/xring_o1_droidspaces"
+run_script "$MOD/bin/ds-userns-on" --fuse-passthrough --overlayfs >"$WORK/t54_flags.out" 2>&1
+expect_eq "$?" 0
+check "both flags pass ds_fuse_child_passthrough=1" \
+    grep -q 'ds_fuse_child_passthrough=1' "$MOD/load.log"
+check "both flags pass ds_userns_overlayfs=1" \
+    grep -q 'ds_userns_overlayfs=1' "$MOD/load.log"
+check "both flags keep ds_userns_idmap_binds=1" \
+    grep -q 'ds_userns_idmap_binds=1' "$MOD/load.log"
+for m in droidspaces_ns ds_xt_addrtype ds_ip6table_nat ds_devtmpfs ds_macvlan; do
+    check "$m resident with opt-in flags" grep -q "^$m " "$MOCK/proc/modules"
+done
+
+CASE=t54-optin-single-flag
+new_mock
+stage_module userns
+rm -rf "$MOCK/data/adb/modules/xring_o1_droidspaces"
+run_script "$MOD/bin/ds-userns-on" --overlayfs >"$WORK/t54_oneflag.out" 2>&1
+expect_eq "$?" 0
+check "--overlayfs alone sets ds_userns_overlayfs=1" \
+    grep -q 'ds_userns_overlayfs=1' "$MOD/load.log"
+check "--overlayfs alone keeps ds_fuse_child_passthrough=0" \
+    grep -q 'ds_fuse_child_passthrough=0' "$MOD/load.log"
+
+CASE=t54-optin-env
+new_mock
+stage_module userns
+rm -rf "$MOCK/data/adb/modules/xring_o1_droidspaces"
+DS_FUSE_PASSTHROUGH=1 DS_USERNS_OVERLAYFS=1 run_script "$MOD/bin/ds-userns-on" \
+    >"$WORK/t54_env.out" 2>&1
+expect_eq "$?" 0
+check "env opt-in sets ds_fuse_child_passthrough=1" \
+    grep -q 'ds_fuse_child_passthrough=1' "$MOD/load.log"
+check "env opt-in sets ds_userns_overlayfs=1" \
+    grep -q 'ds_userns_overlayfs=1' "$MOD/load.log"
+check "env opt-in keeps ds_userns_idmap_binds=1" \
+    grep -q 'ds_userns_idmap_binds=1' "$MOD/load.log"
+
+CASE=t54-optin-standby-reloads
+new_mock
+DS_MOCK_PROMOTE=accept stage_module userns
+printf 'disabled\n' >"$MOCK/data/adb/modules/xring_o1_droidspaces/disable"
+printf 'standby\n' >"$MOD/mode"
+run_script "$MOD/service.sh" >"$WORK/t54_standby_boot.out" 2>&1
+expect_eq "$?" 0
+check "standby payload stays resident" grep -q '^droidspaces_ns ' "$MOCK/proc/modules"
+check "standby state before opt-in" test "$(ns_state)" = standby
+run_script "$MOD/bin/ds-userns-on" --fuse-passthrough \
+    >"$WORK/t54_standby_on.out" 2>&1
+expect_eq "$?" 0
+check "standby opt-in reload is logged" \
+    grep -q 'unloading the hook-free standby payload before activate=1' "$WORK/t54_standby_on.out"
+check "standby opt-in reloaded with activate=1 and the requested params" \
+    grep -q 'insmod .*droidspaces-ns.*activate=1 userns_device_test=1 ds_userns_idmap_binds=1 ds_fuse_child_passthrough=1 ds_userns_overlayfs=0' "$MOD/load.log"
+check "reloaded payload reports active" test "$(ns_state)" = active
+check "reloaded payload is pinned" test "$(ns_ref)" = 1
+for m in droidspaces_ns ds_xt_addrtype ds_ip6table_nat ds_devtmpfs ds_macvlan; do
+    check "$m resident after standby opt-in reload" grep -q "^$m " "$MOCK/proc/modules"
+done
+expect_eq "$(seq_of armed_seq)" 2
+expect_eq "$(seq_of ok_seq)" 2
+check "status.txt says activated after standby opt-in" grep -q '\[已激活\]' "$MOD/status.txt"
 
 # ---------------------------------------------------------------------------
 # 6b. action.sh: the KernelSU "运行" button, all three states
@@ -1074,7 +1211,7 @@ else
 fi
 
 CASE=userns-archive-contents
-ZIP=$ROOT/dist/xring-o1-droidspaces-userns-v35-v1.3.1-antibrick.zip
+ZIP=$ROOT/dist/xring-o1-droidspaces-userns-v35-v1.3.2-antibrick.zip
 if [ -f "$ZIP" ]; then
     ok
     expect_eq "$(unzip -l "$ZIP" | grep -c 'kernel/.*\.ko')" 5
@@ -1091,6 +1228,8 @@ if [ -f "$ZIP" ]; then
         "unzip -Z '$ZIP' webroot/index.html | grep -q '^-rw-r--r--'"
     check "archive carries no reboot/restart/pkill/killall (WebUI included)" \
         bash -c "! unzip -p '$ZIP' webroot/index.html | grep -qEi 'reboot|pkill|killall'"
+    check "archive ds-userns-on exposes T54 opt-in flags and safe defaults" \
+        bash -c "unzip -p '$ZIP' bin/ds-userns-on | grep -q -- '--fuse-passthrough' && unzip -p '$ZIP' bin/ds-userns-on | grep -q -- '--overlayfs' && unzip -p '$ZIP' bin/ds-userns-on | grep -q 'ds_fuse_child_passthrough=0'"
 else
     skip "missing $ZIP (fresh clone: build it with package-antibrick.py)"
 fi
@@ -1103,27 +1242,30 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# 8. v1.3.0 formal release: T52 strict kCFI + T54 FUSE & idmapped_binds + T55
+# 8. v1.3.2 formal release: T54-1/T54-3 built-in opt-in + strict kCFI
 # ---------------------------------------------------------------------------
-V130_KO_HASH=0a95d03a2160ade37a42faf1cba18e6a9bf171378803144e508e266cc3a210e7
-V130_ZIP=$ROOT/dist/xring-o1-droidspaces-userns-v35-v1.3.1-antibrick.zip
-V130_KO=$ROOT/modules/userns/kernel/droidspaces-ns-o1-fuse-pidref-v35-current.ko
+V132_KO_HASH=b3cb1735aa92b1cfe387c90bea7aba1c3194443f0097f56a82fd3c3452e64b9a
+V131_KO_HASH=0a95d03a2160ade37a42faf1cba18e6a9bf171378803144e508e266cc3a210e7
+V132_ZIP=$ROOT/dist/xring-o1-droidspaces-userns-v35-v1.3.2-antibrick.zip
+V132_KO=$ROOT/modules/userns/kernel/droidspaces-ns-o1-fuse-pidref-v35-current.ko
 
-CASE=v130-payload-hash
-if [ -f "$V130_KO" ]; then
-    check "ns payload on disk carries the audited v1.3.0 digest" \
-        bash -c "sha256sum '$V130_KO' | grep -q '^$V130_KO_HASH'"
+CASE=v132-payload-hash
+if [ -f "$V132_KO" ]; then
+    check "ns payload on disk carries the audited v1.3.2 digest" \
+        bash -c "sha256sum '$V132_KO' | grep -q '^$V132_KO_HASH'"
 else
     skip "prebuilt ns payload absent in a fresh clone (binaries stay out of git); staged-copy digest gate is exercised via the dummy payload"
 fi
-check "kernel/SHA256SUMS pins the v1.3.0 digest" \
-    grep -q "$V130_KO_HASH" "$ROOT/modules/userns/kernel/SHA256SUMS"
-check "customize.sh verifies the v1.3.0 digest" \
-    grep -q "$V130_KO_HASH" "$ROOT/modules/userns/customize.sh"
-check "ds-userns-on USERNS_HASH is the v1.3.0 digest" \
-    grep -q "USERNS_HASH=$V130_KO_HASH" "$ROOT/modules/userns/bin/ds-userns-on"
-check "service.sh USERNS_HASH is the v1.3.0 digest" \
-    grep -q "USERNS_HASH=$V130_KO_HASH" "$ROOT/modules/userns/service.sh"
+check "kernel/SHA256SUMS pins the v1.3.2 digest" \
+    grep -q "$V132_KO_HASH" "$ROOT/modules/userns/kernel/SHA256SUMS"
+check "customize.sh verifies the v1.3.2 digest" \
+    grep -q "$V132_KO_HASH" "$ROOT/modules/userns/customize.sh"
+check "ds-userns-on USERNS_HASH is the v1.3.2 digest" \
+    grep -q "USERNS_HASH=$V132_KO_HASH" "$ROOT/modules/userns/bin/ds-userns-on"
+check "service.sh USERNS_HASH is the v1.3.2 digest" \
+    grep -q "USERNS_HASH=$V132_KO_HASH" "$ROOT/modules/userns/service.sh"
+check "no stale v1.3.1 digest left anywhere in modules/userns" \
+    bash -c "! grep -rq $V131_KO_HASH '$ROOT/modules/userns'"
 check "no stale v1.2.9 digest left anywhere in modules/userns" \
     bash -c "! grep -rq a8b677e4e2669f1ef1dc1d4c5522d97a0c1d89c23d7e8f749680c99df3ecbbce '$ROOT/modules/userns'"
 check "no stale v1.2.8 digest left anywhere in modules/userns" \
@@ -1153,40 +1295,46 @@ else
     skip "v1.2.4 archive absent in a fresh clone (dist/ artefacts are Release-only)"
 fi
 
-CASE=v130-module-metadata
+CASE=v132-module-metadata
 PROP=$ROOT/modules/userns/module.prop
-check "version=v1.3.1-antibrick" grep -q '^version=v1\.3\.1-antibrick$' "$PROP"
+check "version=v1.3.2-antibrick" grep -q '^version=v1\.3\.2-antibrick$' "$PROP"
 check "module.prop documents the rstat NULL guards" grep -q 'css_rstat_flush' "$PROP"
 check "module.prop documents PIDFD_GET_USER_NAMESPACE" grep -q 'PIDFD_GET_USER_NAMESPACE' "$PROP"
 check "module.prop documents mode=standby" grep -q 'mode=standby' "$PROP"
 check "module.prop documents L0->L1 in-place promotion" grep -q '原地晋升' "$PROP"
 check "module.prop documents idmapped_binds" grep -q 'idmapped_binds' "$PROP"
-check "versionCode=1310" grep -q '^versionCode=1310$' "$PROP"
+check "module.prop documents ds_fuse_child_passthrough" grep -q 'ds_fuse_child_passthrough' "$PROP"
+check "module.prop documents ds_userns_overlayfs" grep -q 'ds_userns_overlayfs' "$PROP"
+check "module.prop documents --fuse-passthrough / --overlayfs opt-in" \
+    bash -c "grep -q -- '--fuse-passthrough' '$PROP' && grep -q -- '--overlayfs' '$PROP'"
+check "versionCode=1320" grep -q '^versionCode=1320$' "$PROP"
 
-CASE=v130-formal-zip
-if [ -f "$V130_ZIP" ]; then
+CASE=v132-formal-zip
+if [ -f "$V132_ZIP" ]; then
     ok
-    check "formal zip has a .sha256 sidecar" test -f "$V130_ZIP.sha256"
+    check "formal zip has a .sha256 sidecar" test -f "$V132_ZIP.sha256"
     check ".sha256 sidecar matches the archive" \
-        bash -c "cd '$ROOT/dist' && sha256sum -c '$(basename "$V130_ZIP").sha256' >/dev/null"
-    WORK130=$(mktemp -d "$ROOT/.work/v130zip.XXXXXX")
-    unzip -q "$V130_ZIP" -d "$WORK130"
-    check "formal zip unzips standalone" test -f "$WORK130/module.prop"
-    check "formal zip carries the v1.3.0 digest in kernel/SHA256SUMS" \
-        grep -q "$V130_KO_HASH" "$WORK130/kernel/SHA256SUMS"
+        bash -c "cd '$ROOT/dist' && sha256sum -c '$(basename "$V132_ZIP").sha256' >/dev/null"
+    WORK132=$(mktemp -d "$ROOT/.work/v132zip.XXXXXX")
+    unzip -q "$V132_ZIP" -d "$WORK132"
+    check "formal zip unzips standalone" test -f "$WORK132/module.prop"
+    check "formal zip carries the v1.3.2 digest in kernel/SHA256SUMS" \
+        grep -q "$V132_KO_HASH" "$WORK132/kernel/SHA256SUMS"
     check "in-zip kernel/SHA256SUMS verifies 5/5" \
-        bash -c "cd '$WORK130/kernel' && sha256sum -c SHA256SUMS >/dev/null"
+        bash -c "cd '$WORK132/kernel' && sha256sum -c SHA256SUMS >/dev/null"
     SYNFAIL=0
-    for f in "$WORK130"/*.sh "$WORK130"/bin/ds-guard "$WORK130"/bin/ds-userns-on \
-             "$WORK130"/bin/ds-fix-container-systemd; do
+    for f in "$WORK132"/*.sh "$WORK132"/bin/ds-guard "$WORK132"/bin/ds-userns-on \
+             "$WORK132"/bin/ds-fix-container-systemd; do
         sh -n "$f" || SYNFAIL=1
     done
     check "every script in the formal zip passes sh -n" test "$SYNFAIL" -eq 0
     check "formal zip carries no reboot/restart/pkill/killall" \
-        bash -c "! grep -rInE '(^|[;&|[:space:]])(reboot|svc power reboot|setprop ctl\\.(restart|boot)|pkill -f|killall)([[:space:]]|\$)' '$WORK130'"
-    rm -rf "$WORK130"
+        bash -c "! grep -rInE '(^|[;&|[:space:]])(reboot|svc power reboot|setprop ctl\\.(restart|boot)|pkill -f|killall)([[:space:]]|\$)' '$WORK132'"
+    check "formal zip docs opt-in flags in ds-userns-on" \
+        bash -c "grep -q -- '--fuse-passthrough' '$WORK132/bin/ds-userns-on' && grep -q -- '--overlayfs' '$WORK132/bin/ds-userns-on'"
+    rm -rf "$WORK132"
 else
-    skip "missing $V130_ZIP (fresh clone: build it with package-antibrick.py)"
+    skip "missing $V132_ZIP (fresh clone: build it with package-antibrick.py)"
 fi
 
 CASE=v124-legacy-zips-preserved

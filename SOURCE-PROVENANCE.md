@@ -55,7 +55,7 @@ Upstream Baselines
    - `0005`: Adds `src/userns/live-rstat.c` (`ds_css_rstat_flush` / `ds_css_rstat_updated` NULL/torn-list/released-css guards) and fixes `ds_userns_free_cgroup_ns()` teardown order (`ns_tree_remove` before `put_css_set`).
    - `0006`: Enables `PIDFD_GET_USER_NAMESPACE` in `ds_pidfd_ioctl()` (`src/port618/pidfd.c`) with a NULL guard before `to_ns_common()`, resolving systemd 259 `status=233/RUNTIME_DIRECTORY` natively in the kernel layer.
    - `0007`: Opt-in `MOUNT_ATTR_IDMAP` / `mnt_idmap` `idmapped_binds` support (`patches/0007-userns-idmap-binds.patch`), verified on stock `boot` (`g284`) with Droidspaces `v7.6.0` **36/36 pass**.
-   - `patches/optional/`: opt-in T54 feature patches (`t54-fuse-passthrough-optin.patch`, `t54-overlayfs-userxattr-optin.patch`).
+   - `patches/optional/`: T54-1 (`t54-fuse-passthrough-optin.patch`) and T54-3 (`t54-overlayfs-userxattr-optin.patch`) reference patches. Since `v1.3.2-antibrick` both are integrated directly into `src/Droidspaces-LKM/` (`src/userns/live-fuse-request.c`, `src/userns/live-overlayfs.c`, `src/port618/hooks.c`, `src/userns/live-fs-context.c`, `Makefile`) as read-only bool module parameters defaulting to `false`/`0` (`ds_fuse_child_passthrough`, `ds_userns_overlayfs`); the patch files are retained for historical review and are documented in `patches/optional/README.md`.
 
 ### 2.2 `src/droid_lkm/` & `src/jinghu-adaptation/` (`droid_lkm.ko`)
 

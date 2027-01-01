@@ -1,6 +1,6 @@
 id=xring_o1_droidspaces_userns
 name=玄戒O1 Droidspaces USER_NS（防砖增强档）
-version=v1.3.1-antibrick
-versionCode=1310
+version=v1.3.2-antibrick
+versionCode=1320
 author=ayyy7128 & PECABOO
-description=玄戒O1 Droidspaces USER_NS 防砖增强档 v1.3.1：在 LKM 层以 css_rstat_flush 空指针防护拦截上游 6.18 冷复位，支持 activate 原地晋升（L0→L1）与 mode=standby，放行 PIDFD_GET_USER_NAMESPACE，保留 T52 100% 严格 kCFI、T54 FUSE 堵漏与 idmapped_binds（MOUNT_ATTR_IDMAP）。v1.3.1 修复 P0/P1/P2 内核审计缺陷（live-idmap-binds.c 加 namespace_sem+mount_lock 锁与 MNT_LOCK_* / 非 nop_mnt_idmap 防护、live-fuse-request.c 改用 kzalloc、hooks.c 修正 prepare_trampolines 独立回滚计数器），并重新基线化 T54 可选 FUSE_PASSTHROUGH 与 overlayfs 补丁（默认关闭）。内置 ds-preflight 八道闸门、SHA-256 载荷校验与开机熔断哨兵。
+description=玄戒O1 Droidspaces USER_NS 防砖增强档 v1.3.2：在 LKM 层以 css_rstat_flush 空指针防护拦截上游 6.18 冷复位，支持 activate 原地晋升（L0→L1）与 mode=standby，放行 PIDFD_GET_USER_NAMESPACE，保留 T52 100% 严格 kCFI、T54 FUSE 堵漏与 idmapped_binds（MOUNT_ATTR_IDMAP）。v1.3.2 将 T54-1 FUSE_PASSTHROUGH 与 T54-3 子 userns 原生 overlayfs（仅 userxattr）以默认关闭的内置 opt-in 形式集成进主模块：ds_fuse_child_passthrough=0、ds_userns_overlayfs=0 时零运行时开销；激活时可用 --fuse-passthrough / --overlayfs 或 DS_FUSE_PASSTHROUGH=1 / DS_USERNS_OVERLAYFS=1 显式启用。v1.3.1 修复 P0/P1/P2 内核审计缺陷（live-idmap-binds.c 加 namespace_sem+mount_lock 锁与 MNT_LOCK_* / 非 nop_mnt_idmap 防护、live-fuse-request.c 改用 kzalloc、hooks.c 修正 prepare_trampolines 独立回滚计数器）。内置 ds-preflight 八道闸门、SHA-256 载荷校验与开机熔断哨兵。

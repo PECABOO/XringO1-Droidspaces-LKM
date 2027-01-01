@@ -1,6 +1,6 @@
 **[简体中文](README.md)** · **English**
 
-# XRING O1 Droidspaces No-Flash-Boot Kernel Modules (`v1.3.1-antibrick` / `stable-nouserns-v1.2.9`)
+# XRING O1 Droidspaces No-Flash-Boot Kernel Modules (`v1.3.2-antibrick` / `stable-nouserns-v1.2.9`)
 
 **Authors: PECABOO & @ayyy7128** · Target device: Xiaomi Pad 7 Ultra (`jinghu` / XRING O1) · Android 17 / GKI `6.18.21`
 
@@ -9,7 +9,7 @@
 >
 > - **Never cross-flash kernels**: KernelSU `android17-6.18` `kg5` (XRING `6.18.21`) and `kg6` (`6.18.65`) are incompatible kernel branches. **Modules built for one strictly must not be flashed or loaded on the other.** These modules support only the two `6.18.21` kernels listed below; `uname -r` must match exactly — the wrong branch may reject the module or brick the device.
 > - **Premise & boundaries**: Intended for devices already set up with KernelSU (including **locked-bootloader temporary-root** setups), with **no `boot` / `init_boot` flashing and no partition modification or flashing**. Every module script contains zero `reboot` / `svc power reboot` / `setprop ctl.restart`.
-> - **Dual-level protection is not zero risk**: `v1.3.1-antibrick` provides **dual-level protection** — 8 `ds-preflight` gates plus the `ds-guard` boot fuse sentinel — but these are best-effort engineering mitigations only and **never guarantee zero risk or immunity from bricking**. Runtime LKM loading, inline hooks / kprobes / kCFI stubs, and kernel capability changes can still cause permanent bricking, bootloops, Kernel Panic / Oops / cold resets, data loss, voided warranty, broken OTA updates, unusable banking/payment/DRM/anti-cheat apps, and weakened security sandboxes. **Never use this on a primary device or any device with unbacked-up data**; back up offline and make sure you can recover before proceeding.
+> - **Dual-level protection is not zero risk**: `v1.3.2-antibrick` provides **dual-level protection** — 8 `ds-preflight` gates plus the `ds-guard` boot fuse sentinel — but these are best-effort engineering mitigations only and **never guarantee zero risk or immunity from bricking**. Runtime LKM loading, inline hooks / kprobes / kCFI stubs, and kernel capability changes can still cause permanent bricking, bootloops, Kernel Panic / Oops / cold resets, data loss, voided warranty, broken OTA updates, unusable banking/payment/DRM/anti-cheat apps, and weakened security sandboxes. **Never use this on a primary device or any device with unbacked-up data**; back up offline and make sure you can recover before proceeding.
 > - **Liability**: This is an unofficial community research and experimental project, unaffiliated with Xiaomi / XRING / Google / Linux / KernelSU / Droidspaces / Anland or any vendor or project. Third-party privilege-escalation methods, Anland compatibility builds, and external links are maintained independently and are not endorsed or warranted here. All source code, scripts, patches, and release artifacts are provided **AS IS**, without warranty of any kind, express or implied. Accessing, building, flashing, loading, or referencing anything in this repository means you understand and accept all risks and consequences personally; stop and delete everything if you disagree. For lawful personal research and testing on devices you own only.
 
 ## 1. Overview
@@ -33,7 +33,7 @@ The stable tier uses a 4-piece set: `droid_lkm.ko` + `ds_devtmpfs.ko` + `ds_ip6t
 
 ## 2. Tier Comparison
 
-| Item | Stable `xring_o1_droidspaces` (`stable-nouserns-v1.2.9`) | Enhanced `xring_o1_droidspaces_userns` (`v1.3.1-antibrick`) |
+| Item | Stable `xring_o1_droidspaces` (`stable-nouserns-v1.2.9`) | Enhanced `xring_o1_droidspaces_userns` (`v1.3.2-antibrick`) |
 |---|---|---|
 | Positioning | No USER_NS, 15 kernel hooks, auto-load at boot — stability first | Full USER_NS / PID / IPC; stock-`boot` Droidspaces v7.6.0 **36/36 pass** (incl. `idmapped_binds`) |
 | Payloads | 4-piece set (`droid_lkm` + 3 helpers) | 5-piece set (`droidspaces_ns` + 4 helpers) |
@@ -55,7 +55,9 @@ The stable tier uses a 4-piece set: `droid_lkm.ko` + `ds_devtmpfs.ko` + `ds_ip6t
 3. **Tri-state `action.sh`**: inactive → activate; active → status only, never reload; tripped → report cause and recovery commands only. Zero `reboot` in every script, enforced by packager and unit-test assertions.
 4. **6-gate fail-closed `ftun.ko` guard (`bin/ds-ftun-guard`)**: Xiaomi's stock `ftun.ko` (`tcp-ulp-ftun`) has a per-netns global `ftun_statistics` `__percpu` UAF / double-free kernel panic whenever dynamic `net_namespace` instances are destroyed — and once any dynamic `net_namespace` exists since boot, unloading `ftun` is itself unsafe. Both tiers bundle the idempotent 6-gate `bin/ds-ftun-guard` (verifying `/proc/modules`, `refcnt=0` & empty holders, unique `init_net`, `slabinfo net_namespace` 0/0, all 7 `ftun_stat` counters == 0, and zero running containers; refuses to unload if any gate fails). It runs non-fatally in `post-fs-data.sh` (permanent KernelSU) and synchronously at the start of `service.sh` (locked-BL temp-root, before LKM loading or container start), logging to `/data/adb/xring-o1-ds-lkm/ftun-guard.log`, and is 100% idempotent alongside `u2604_mali_host` or `xring_o1_ftun_fix`.
 
-Key kernel fixes (`patches/0001`–`0007`, applying cleanly with `-p1 -F0`; plus `patches/optional/`): `0001` dual-backend mutual exclusion; `0002` userns exit guard and IPC assertion; `0003` manual load script fix; **`0004` kCFI typeid-aware 16-byte `adrp` stub**; **`0005` `css_rstat_flush` / `css_rstat_updated` NULL guard**; **`0006` `ds_pidfd_ioctl()` passes `PIDFD_GET_USER_NAMESPACE`**; **`0007` opt-in `idmapped_binds` (`MOUNT_ATTR_IDMAP` / `mnt_idmap`)**.
+Key kernel fixes (`patches/0001`–`0007`, applying cleanly with `-p1 -F0`; the `patches/optional/` T54 reference patches are built into the main source as default-off opt-ins since `v1.3.2`, see [`patches/optional/README.md`](patches/optional/README.md)): `0001` dual-backend mutual exclusion; `0002` userns exit guard and IPC assertion; `0003` manual load script fix; **`0004` kCFI typeid-aware 16-byte `adrp` stub**; **`0005` `css_rstat_flush` / `css_rstat_updated` NULL guard**; **`0006` `ds_pidfd_ioctl()` passes `PIDFD_GET_USER_NAMESPACE`**; **`0007` opt-in `idmapped_binds` (`MOUNT_ATTR_IDMAP` / `mnt_idmap`)**.
+
+**v1.3.2-antibrick highlights**: integrates the verified **T54-1** (child-userns `FUSE_PASSTHROUGH` opt-in, `ds_fuse_child_passthrough`) and **T54-3** (child-userns native overlayfs `userxattr`-only opt-in, `ds_userns_overlayfs`) directly into `src/Droidspaces-LKM/` (`--fuzz=0`). Both module parameters are read-only bools (`0444`) defaulting to `false`/`0`: default activation keeps `ds_userns_idmap_binds=1`, `ds_fuse_child_passthrough=0` and `ds_userns_overlayfs=0`, matching `v1.3.1` behavior with zero runtime overhead when disabled. `bin/ds-userns-on` adds explicit opt-in via `--fuse-passthrough` / `--overlayfs` or `DS_FUSE_PASSTHROUGH=1` / `DS_USERNS_OVERLAYFS=1` (under `mode=standby` the hook-free resident payload is unloaded and reloaded with `activate=1`); strict kCFI adds no new opt-outs, the new `ovl_free_fs` / `ovl_xattr_handlers` imports reconcile against g284 BTF with 0 drift, and all offline gates and unit tests pass.
 
 **v1.3.1-antibrick highlights**: fixes P0/P1/P2 kernel audit findings on top of `v1.3.0` — `live-idmap-binds.c` acquires `namespace_sem` + `mount_lock` write locks with `MNT_LOCK_*` and non-`nop_mnt_idmap` guards (eliminating concurrent race, refcount leak, and RCU UAF); `live-fuse-request.c` uses `kzalloc` for `struct fuse_backing`; `port618/hooks.c` separates `prepare_trampolines()` rollback counters; T54 optional `FUSE_PASSTHROUGH` and `overlayfs` patches rebased cleanly (default off, 0 fuzz / 0 offset, post-mount invariant failure returns `-EPERM` directly for clean teardown).
 
@@ -78,15 +80,18 @@ Key kernel fixes (`patches/0001`–`0007`, applying cleanly with `-p1 -F0`; plus
 
 1. Ensure KernelSU is ready and `uname -r` exactly matches a Section 1 kernel string.
 2. If the other tier is installed, **disable/uninstall it first** (single-backend rule; stable over-the-top upgrades can install directly and are checked by Gate 7 at boot).
-3. KernelSU manager → "Modules" → "Install from storage": enhanced `xring-o1-droidspaces-userns-v35-v1.3.1-antibrick.zip` (the sole package published in this Release); stable remains at `v1.2.9`. The installer only verifies and **never loads a module**.
+3. KernelSU manager → "Modules" → "Install from storage": enhanced `xring-o1-droidspaces-userns-v35-v1.3.2-antibrick.zip` (the sole package published in this Release); stable remains at `v1.2.9`. The installer only verifies and **never loads a module**.
 4. **Reboot once** as required by KernelSU (initiated by KernelSU, not by any module script).
 5. **Activate enhanced tier**: tap "Run" in the manager (or `sh $M/action.sh` / `sh $M/bin/ds-userns-on`, `M=/data/adb/modules/xring_o1_droidspaces_userns`). The stable tier auto-loads at boot with no manual activation. Optional: run `printf 'standby\n' > $M/mode` after installing so the boot-time L0 preflight keeps the hook-free payload resident and "Run" promotes it in place to L1 (default remains `mode=l0`).
+   - **Explicit T54-1/T54-3 opt-in (default off)**: `sh $M/bin/ds-userns-on --fuse-passthrough` (`ds_fuse_child_passthrough=1`), `sh $M/bin/ds-userns-on --overlayfs` (`ds_userns_overlayfs=1`), or `DS_FUSE_PASSTHROUGH=1 DS_USERNS_OVERLAYFS=1 sh $M/bin/ds-userns-on`. With no flags/options, activation keeps `ds_userns_idmap_binds=1` and both T54 parameters at `0`. All three `0444` parameters are readable under `/sys/module/droidspaces_ns/parameters/`.
 
 ```sh
 su
 M=/data/adb/modules/xring_o1_droidspaces_userns
 sh $M/action.sh            # tri-state entry
 sh $M/bin/ds-userns-on     # activate only
+sh $M/bin/ds-userns-on --fuse-passthrough  # optional: T54-1 FUSE passthrough
+sh $M/bin/ds-userns-on --overlayfs         # optional: T54-3 userxattr-only overlayfs
 sh $M/bin/ds-guard status  # sentinel / breaker / module residency
 sh $M/bin/ds-guard reset   # recover after a breaker trip
 dmesg | grep 'rstat guard' # verify rstat interception counter
@@ -103,14 +108,14 @@ dmesg | grep 'rstat guard' # verify rstat interception counter
 
 ## 5. Artifacts, Build & Tests
 
-Prebuilt `.zip` / `.ko` files **never enter git**; they are published on GitHub Releases. The `v1.3.1-antibrick` Release publishes **only** the main enhanced package:
+Prebuilt `.zip` / `.ko` files **never enter git**; they are published on GitHub Releases. The `v1.3.2-antibrick` Release publishes **only** the main enhanced package:
 
 | Asset | SHA-256 |
 |---|---|
-| `xring-o1-droidspaces-userns-v35-v1.3.1-antibrick.zip` | `a53fd4a68256ae39ced0b5436016c998e06a95113e295542f2c8d511f4f353cf` |
+| `xring-o1-droidspaces-userns-v35-v1.3.2-antibrick.zip` | `63c84bc1fbf3f0c892fe15e07ce9ea14153809cecb66c46e0d29087981873e2d` |
 
 - **Source & build**: full `GPL-2.0` source tree under `src/` (`Droidspaces-LKM/`, `droid_lkm/`, `jinghu-*`, `build-inputs/`, `tools/`). Build commands and ABI / kCFI / BTF / path-leak verification are in [`docs/BUILD-FROM-SOURCE.md`](docs/BUILD-FROM-SOURCE.md).
-- **Test gates**: `test-preflight.sh` **87/87**; `test-antibrick.sh` full payload+ZIP mode **390 passed / 4 skipped / 0 failed** (SKIP = legacy release archives absent; **398 passed / 0 skipped / 0 failed** once legacy archives are staged); `scripts/tests/test-verify-ko-gki618.sh` **16 passed / 0 skipped / 0 failed** with the 6 real `.ko` smoke copies staged (15 passed / 1 skipped / 0 failed without them), plus all 6 modules passing `verify-ko-gki618.sh` **6/6**.
+- **Test gates**: `test-preflight.sh` **87/87**; `test-antibrick.sh` full payload+ZIP mode **438 passed / 7 skipped / 0 failed** (SKIPs are 4 legacy Release archives plus 3 external pristine-LKM tree replay checks that are absent in this staging tree); `scripts/tests/test-verify-ko-gki618.sh` **16 passed / 0 skipped / 0 failed** with the 6 real `.ko` smoke copies staged (15 passed / 1 skipped / 0 failed without them); `test-t53-btf-engine.sh` **22 passed / 1 skipped / 0 failed**; `test-strip-ko.sh` **15/15**; `test-audit-ko-relocs.sh` **13/13**; plus all 6 modules passing `verify-ko-gki618.sh` **6/6**.
 
 ## 6. Acknowledgements
 
@@ -137,7 +142,7 @@ Prebuilt `.zip` / `.ko` files **never enter git**; they are published on GitHub 
 ├── LICENSES.md                     # per-directory license & attribution matrix
 ├── THIRD-PARTY-LICENSES.md         # third-party licenses and complete upstream credits
 ├── SOURCE-PROVENANCE.md            # source lineage
-├── patches/                        # 0001–0007 upstream feedback patches + optional/ (T54)
+├── patches/                        # 0001–0007 upstream feedback patches + optional/ (T54 reference patches; built-in default-off opt-ins since v1.3.2)
 ├── scripts/                        # verify-ko-gki618.sh, EXTENDED_MODVERSIONS gate, gki-sdk/(MIT), tests/
 ├── antibrick/                      # ds-preflight(C), KernelSU module scripts/WebUI, packager, tests
 ├── src/                            # full GPL-2.0 kernel-module sources and reproducible builders

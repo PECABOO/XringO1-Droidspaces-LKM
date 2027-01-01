@@ -31,8 +31,11 @@ struct fs_context *ds_userns_alloc_fs_context(struct file_system_type *fs_type,
 	 */
 	if (purpose == FS_CONTEXT_FOR_MOUNT &&
 	    current_user_ns() != &init_user_ns &&
-	    !strcmp(fs_type->name, "overlay"))
-		return ERR_PTR(-EOPNOTSUPP);
+	    !strcmp(fs_type->name, "overlay")) {
+		ret = ds_userns_overlayfs_check_mount(current_user_ns());
+		if (ret)
+			return ERR_PTR(ret);
+	}
 
 	fc = kzalloc(sizeof(struct fs_context), GFP_KERNEL_ACCOUNT);
 	if (!fc)
